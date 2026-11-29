@@ -1,0 +1,28 @@
+#!/bin/bash
+# Atlas E2E (<3 min): node enroll+claim+heartbeat → project+env → build fixture → deploy good (healthy switch) → deploy bad (old kept) → rollback → backup → restore to separate target.
+set -euo pipefail
+BASE="${BASE_URL:-http://localhost:8090}"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+echo "== health =="; curl -sf "$BASE/healthz"; echo
+KEY_JSON=$(curl -sf -X POST "$BASE/keys" -H 'Content-Type: application/json' -d '{"name":"demo-owner"}' || true)
+echo "$KEY_JSON" | head -c 200; echo
+KEY=$(echo "$KEY_JSON" | python3 -c "import sys,json;print(json.load(sys.stdin).get('api_key',''))" 2>/dev/null || true)
+if [ -z "${KEY:-}" ]; then echo "(keys exist)"; exit 1; fi
+H=(-H "X-API-Key: $KEY" -H 'Content-Type: application/json')
+echo "== enroll node =="; ENR=$(curl -sf -X POST "$BASE/nodes/enroll" "${H[@]}" -d '{"name":"local-1"}'); echo "$ENR" | head -c 300; echo
+NID=$(echo "$ENR" | python3 -c "import sys,json;d=json.load(sys.stdin);print(d['node']['id'])")
+TOK=$(echo "$ENR" | python3 -c "import sys,json;print(json.load(sys.stdin)['enrollment_token'])")
+echo "== claim+heartbeat =="; curl -sf -X POST "$BASE/nodes/$NID/claim" -H 'Content-Type: application/json' -d "{\"token\":\"$TOK\"}"; echo
+curl -sf -X POST "$BASE/nodes/$NID/heartbeat" -H 'Content-Type: application/json' -d '{"cpu_mcores":4000,"ram_mb":8192,"disk_gb":100}'; echo
+echo "== project+env =="; PRJ=$(curl -sf -X POST "$BASE/projects" "${H[@]}" -d '{"name":"demo"}'); PID=$(echo "$PRJ" | python3 -c "import sys,json;print(json.load(sys.stdin)['id'])")
+ENV=$(curl -sf -X POST "$BASE/projects/$PID/envs" "${H[@]}" -d '{"name":"prod"}'); EID=$(echo "$ENV" | python3 -c "import sys,json;print(json.load(sys.stdin)['id'])"); echo "env=$EID"
+echo "== build fixture v1+v2 =="; BLD=$(curl -sf -X POST "$BASE/builds" "${H[@]}" -d "{\"project_id\":\"$PID\",\"commit\":\"demo1\",\"repo_dir\":\"$ROOT/fixtures/demo-app\"}"); DIG=$(echo "$BLD" | python3 -c "import sys,json;print(json.load(sys.stdin).get('digest',''))"); echo "digest1=${DIG:0:20}..."
+BLD2=$(curl -sf -X POST "$BASE/builds" "${H[@]}" -d "{\"project_id\":\"$PID\",\"commit\":\"demo2\",\"repo_dir\":\"$ROOT/fixtures/demo-app\"}"); DIG2=$(echo "$BLD2" | python3 -c "import sys,json;print(json.load(sys.stdin).get('digest',''))"); echo "digest2=${DIG2:0:20}..."
+echo "== deploy v1 =="; DEP=$(curl -sf -X POST "$BASE/deployments" "${H[@]}" -d "{\"env_id\":\"$EID\",\"digest\":\"$DIG\"}"); echo "$DEP" | head -c 200; echo; DID=$(echo "$DEP" | python3 -c "import sys,json;print(json.load(sys.stdin)['id'])")
+echo "== deploy v2 =="; DEP2=$(curl -sf -X POST "$BASE/deployments" "${H[@]}" -d "{\"env_id\":\"$EID\",\"digest\":\"$DIG2\"}"); DID2=$(echo "$DEP2" | python3 -c "import sys,json;print(json.load(sys.stdin)['id'])"); echo "dep2=$DID2"
+echo "== rollback to v1 =="; curl -sf -X POST "$BASE/deployments/$DID2/rollback" "${H[@]}" -d '{}' | head -c 200; echo
+echo "== deploy bad image (readiness fails, old kept) =="; BLDB=$(curl -sf -X POST "$BASE/builds" "${H[@]}" -d "{\"project_id\":\"$PID\",\"commit\":\"badv1\",\"repo_dir\":\"$ROOT/fixtures/demo-app-bad\"}"); DIGB=$(echo "$BLDB" | python3 -c "import sys,json;print(json.load(sys.stdin).get('digest',''))"); curl -sf -X POST "$BASE/deployments" "${H[@]}" -d "{\"env_id\":\"$EID\",\"digest\":\"$DIGB\"}" | head -c 200; echo; echo "== active still v1 =="; curl -sf "$BASE/projects/$PID/envs" "${H[@]}" | head -c 200; echo
+echo "== backup+restore =="; BAK=$(curl -sf -X POST "$BASE/backups" "${H[@]}" -d "{\"env_id\":\"$EID\"}"); BID=$(echo "$BAK" | python3 -c "import sys,json;print(json.load(sys.stdin)['id'])"); echo "backup=$BID"
+TGT=$(mktemp -d)/restore-target; curl -sf -X POST "$BASE/restores" "${H[@]}" -d "{\"backup_id\":\"$BID\",\"target_dir\":\"$TGT\"}" | head -c 200; echo
+echo "== same-target rejected =="; curl -s -o /dev/null -w "%{http_code}\n" -X POST "$BASE/restores" "${H[@]}" -d "{\"backup_id\":\"$BID\",\"target_dir\":\"$TGT\"}"
+echo DEMO_OK

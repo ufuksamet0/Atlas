@@ -1,0 +1,16 @@
+openapi: 3.1.0
+info: {title: Atlas, version: 0.2.0}
+servers: [{url: http://localhost:8090}]
+paths:
+  /healthz: {get: {responses: {'200': {description: ok}}}}
+  /nodes/enroll: {post: {responses: {'201': {description: node+token}}}}
+  /nodes: {get: {responses: {'200': {description: list}}}}
+  /projects: {get: {responses: {'200': {}}}, post: {responses: {'201': {}}}}
+  /webhooks/git: {post: {responses: {'202': {}, '401': {}}}}
+  /builds: {post: {responses: {'201': {}}}}
+  /deployments: {post: {responses: {'200': {}, '201': {}, '409': {}, '422': {}}}}
+  /domains: {get: {responses: {'200': {}}}, post: {responses: {'201': {}}}}
+  /services: {get: {responses: {'200': {}}}, post: {responses: {'201': {}}}}
+  /backups: {get: {responses: {'200': {}}}, post: {responses: {'201': {}}}}
+  /restores: {post: {responses: {'200': {}, '422': {}}}}
+  /keys: {post: {responses: {'201': {}}}}

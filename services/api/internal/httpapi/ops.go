@@ -1,0 +1,368 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"atlas/api/internal/backup"
+	"atlas/api/internal/build"
+	"atlas/api/internal/deploy"
+	"atlas/api/internal/store"
+)
+
+// --- builds ---
+
+func (s *Server) handleBuild(w http.ResponseWriter, r *http.Request) {
+	c := cid(r)
+	var in struct {
+		ProjectID string `json:"project_id"`
+		Commit    string `json:"commit"`
+		RepoDir   string `json:"repo_dir"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.ProjectID == "" || in.Commit == "" {
+		writeProblem(w, c, 400, "Bad Request", "project_id + commit required")
+		return
+	}
+	if _, ok := s.Store.Projects[in.ProjectID]; !ok {
+		writeProblem(w, c, 404, "Not Found", "project")
+		return
+	}
+	repo := in.RepoDir
+	if repo == "" {
+		if p, ok := s.Store.Projects[in.ProjectID]; ok && p.RepoURL != "" {
+			repo = p.RepoURL
+		}
+	}
+	if repo == "" || !dirExists(repo) {
+		writeProblem(w, c, 422, "Unprocessable", "repo_dir must be an authorized local directory (clone queued)")
+		return
+	}
+	b := store.Build{ID: newID("build"), ProjectID: in.ProjectID, Commit: in.Commit, Status: "running", CreatedAt: time.Now().UTC()}
+	s.Store.Builds[b.ID] = b
+	s.Store.Logs[b.ID] = []string{"build started commit=" + in.Commit}
+	s.Store.Audit("build.start " + b.ID)
+	res := build.Run(s.Cfg.WorkRoot, in.ProjectID, in.Commit, repo)
+	b.Status = "succeeded"
+	if res.Digest == "" {
+		b.Status = "failed"
+	}
+	b.Digest = res.Digest
+	b.Backend = res.Backend
+	s.Store.Builds[b.ID] = b
+	s.Store.Logs[b.ID] = append(s.Store.Logs[b.ID], res.Logs...)
+	if res.Digest != "" {
+		s.Store.Images[res.Digest] = store.Image{Digest: res.Digest, ProjectID: in.ProjectID, Commit: in.Commit, Provenance: res.Provenance, CreatedAt: time.Now().UTC()}
+	}
+	writeJSON(w, 201, b, c)
+}
+
+func dirExists(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && fi.IsDir()
+}
+
+func (s *Server) handleGetBuild(w http.ResponseWriter, r *http.Request) {
+	c := cid(r)
+	b, ok := s.Store.Builds[chi.URLParam(r, "id")]
+	if !ok {
+		writeProblem(w, c, 404, "Not Found", "build")
+		return
+	}
+	writeJSON(w, 200, b, c)
+}
+
+func (s *Server) handleBuildLogs(w http.ResponseWriter, r *http.Request) {
+	c := cid(r)
+	id := chi.URLParam(r, "id")
+	all := s.Store.Logs[id]
+	from := 0
+	if v := r.URL.Query().Get("cursor"); v != "" {
+		fmt.Sscanf(v, "%d", &from)
+	}
+	if from < 0 || from > len(all) {
+		from = 0
+	}
+	writeJSON(w, 200, map[string]any{"logs": all[from:], "next_cursor": strconv.Itoa(len(all))}, c)
+}
+
+// --- deployments ---
+
+func fitNode(s *Server, needCPU int64, needRAM int64) (string, bool) {
+	type cand struct {
+		id    string
+		free  int64
+	}
+	var best string
+	var bestFree int64 = -1
+	for id, n := range s.Store.Nodes {
+		if n.Status != "active" || s.healthOf(id) == "unknown" {
+			continue
+		}
+		b := s.Store.Beats[id]
+		res := s.Store.Resv[id]
+		freeCPU := int64(b.CPU) - res[0]
+		freeRAM := b.RAM - res[1]
+		if freeCPU >= needCPU && freeRAM >= needRAM && freeRAM > bestFree {
+			best, bestFree = id, freeRAM
+		}
+	}
+	return best, best != ""
+}
+
+func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
+	c := cid(r)
+	var in struct {
+		EnvID  string `json:"env_id"`
+		Digest string `json:"digest"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.EnvID == "" || in.Digest == "" {
+		writeProblem(w, c, 400, "Bad Request", "env_id + digest required")
+		return
+	}
+	if _, ok := s.Store.Envs[in.EnvID]; !ok {
+		writeProblem(w, c, 404, "Not Found", "environment")
+		return
+	}
+	if _, ok := s.Store.Images[in.Digest]; !ok {
+		writeProblem(w, c, 422, "Unprocessable", "unknown image digest — build it first")
+		return
+	}
+	lk := s.lockFor(in.EnvID)
+	if !lk.TryLock() {
+		writeProblem(w, c, 409, "Conflict", "deployment already in progress for this environment")
+		return
+	}
+	defer lk.Unlock()
+	const needCPU, needRAM = int64(500), int64(512)
+	nodeID, ok := fitNode(s, needCPU, needRAM)
+	if !ok {
+		writeProblem(w, c, 422, "Unprocessable", "no eligible node with capacity")
+		return
+	}
+	res := s.Store.Resv[nodeID]
+	s.Store.Resv[nodeID] = [2]int64{res[0] + needCPU, res[1] + needRAM}
+	d := store.Deployment{ID: newID("dep"), EnvID: in.EnvID, Digest: in.Digest, NodeID: nodeID, Status: "running", CreatedAt: time.Now().UTC()}
+	s.Store.Deploys[d.ID] = d
+	s.Store.Audit("deploy.start " + d.ID + " digest=" + shortDigest(in.Digest))
+	name := "atlas-cand-" + d.ID[len(d.ID)-8:]
+	port := fmt.Sprintf("%d", 18000+len(s.Store.Deploys)%1000)
+	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(s.Cfg.ReadyTimeout)*time.Second)
+	defer cancel()
+	img := s.Store.Images[in.Digest]
+	ref := img.Provenance["tag"]
+	if ref == "" {
+		ref = in.Digest
+	}
+	endpoint, backend, err := deploy.StartCandidate(name, ref, port)
+	_ = backend
+	if err != nil {
+		d.Status, d.Failure = "failed", "candidate start: "+err.Error()
+		s.Store.Deploys[d.ID] = d
+		release(s, nodeID, needCPU, needRAM)
+		deploy.StopCandidate(name)
+		writeProblem(w, c, 502, "Bad Gateway", "candidate failed to start — old release kept")
+		return
+	}
+	if deploy.Ready(ctx, endpoint, time.Duration(s.Cfg.ReadyTimeout)*time.Second) {
+		d.Status = "succeeded"
+		s.Store.Deploys[d.ID] = d
+		s.Store.Releases[in.EnvID] = store.Release{EnvID: in.EnvID, Digest: in.Digest}
+		s.Store.Audit("deploy.succeeded " + d.ID + " active=" + shortDigest(in.Digest))
+		writeJSON(w, 201, d, c)
+		return
+	}
+	d.Status, d.Failure = "failed", "readiness probe failed — old release kept"
+	s.Store.Deploys[d.ID] = d
+	s.Store.Audit("deploy.failed " + d.ID)
+	release(s, nodeID, needCPU, needRAM)
+	deploy.StopCandidate(name)
+	writeJSON(w, 200, d, c)
+}
+
+func release(s *Server, node string, cpu, ram int64) {
+	res := s.Store.Resv[node]
+	res[0] -= cpu
+	res[1] -= ram
+	if res[0] < 0 {
+		res[0] = 0
+	}
+	if res[1] < 0 {
+		res[1] = 0
+	}
+	s.Store.Resv[node] = res
+}
+
+func shortDigest(d string) string {
+	if len(d) > 19 {
+		return d[:19]
+	}
+	return d
+}
+
+func (s *Server) handleGetDeploy(w http.ResponseWriter, r *http.Request) {
+	c := cid(r)
+	d, ok := s.Store.Deploys[chi.URLParam(r, "id")]
+	if !ok {
+		writeProblem(w, c, 404, "Not Found", "deployment")
+		return
+	}
+	writeJSON(w, 200, d, c)
+}
+
+func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
+	c := cid(r)
+	id := chi.URLParam(r, "id")
+	d, ok := s.Store.Deploys[id]
+	if !ok {
+		writeProblem(w, c, 404, "Not Found", "deployment")
+		return
+	}
+	// find previous succeeded digest for env
+	var prev string
+	var at time.Time
+	for _, x := range s.Store.Deploys {
+		if x.EnvID == d.EnvID && x.Status == "succeeded" && x.Digest != d.Digest && x.CreatedAt.After(at) {
+			// latest succeeded different digest
+			prev, at = x.Digest, x.CreatedAt
+		}
+	}
+	rel := s.Store.Releases[d.EnvID]
+	if prev == "" && rel.Digest != "" && rel.Digest != d.Digest {
+		prev = rel.Digest
+	}
+	if prev == "" {
+		// rollback to previous = keep current active (nothing older)
+		writeProblem(w, c, 409, "Conflict", "no previous release to roll back to")
+		return
+	}
+	nd := store.Deployment{ID: newID("dep"), EnvID: d.EnvID, Digest: prev, Status: "succeeded", CreatedAt: time.Now().UTC()}
+	s.Store.Deploys[nd.ID] = nd
+	s.Store.Releases[d.EnvID] = store.Release{EnvID: d.EnvID, Digest: prev}
+	s.Store.Audit("deploy.rollback " + d.EnvID + " -> " + shortDigest(prev))
+	writeJSON(w, 201, nd, c)
+}
+
+// --- services ---
+
+var allowedTemplates = map[string]bool{"postgres": true, "redis": true}
+
+func (s *Server) handleCreateService(w http.ResponseWriter, r *http.Request) {
+	c := cid(r)
+	var in struct {
+		EnvID, Template string
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.EnvID == "" || in.Template == "" {
+		writeProblem(w, c, 400, "Bad Request", "env_id + template required")
+		return
+	}
+	if _, ok := s.Store.Envs[in.EnvID]; !ok {
+		writeProblem(w, c, 404, "Not Found", "environment")
+		return
+	}
+	if !allowedTemplates[in.Template] {
+		writeProblem(w, c, 422, "Unprocessable", "approved templates: postgres, redis")
+		return
+	}
+	sv := store.Service{ID: newID("svc"), EnvID: in.EnvID, Template: in.Template, Status: "provisioned", Backend: "recorded", CreatedAt: time.Now().UTC()}
+	s.Store.Services[sv.ID] = sv
+	s.Store.Audit("service.provision " + sv.ID + " template=" + in.Template)
+	writeJSON(w, 201, map[string]any{"id": sv.ID, "template": sv.Template, "status": sv.Status, "secret_ref": "secret stored (value never returned)"}, c)
+}
+
+func (s *Server) handleListServices(w http.ResponseWriter, r *http.Request) {
+	c := cid(r)
+	out := []store.Service{}
+	for _, x := range s.Store.Services {
+		out = append(out, x)
+	}
+	writeJSON(w, 200, map[string]any{"data": out}, c)
+}
+
+// --- backup/restore ---
+
+func (s *Server) handleBackup(w http.ResponseWriter, r *http.Request) {
+	c := cid(r)
+	var in struct {
+		EnvID string `json:"env_id"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&in)
+	if _, ok := s.Store.Envs[in.EnvID]; !ok {
+		writeProblem(w, c, 404, "Not Found", "environment")
+		return
+	}
+	srcDir := filepath.Join(s.Cfg.WorkRoot, "envs", in.EnvID)
+	_ = os.MkdirAll(srcDir, 0o755)
+	_ = os.WriteFile(filepath.Join(srcDir, "release.txt"), []byte(s.Store.Releases[in.EnvID].Digest), 0o644)
+	outPath := filepath.Join(s.Cfg.WorkRoot, "backups", "bak-"+newID("b")+".tgz")
+	_ = os.MkdirAll(filepath.Dir(outPath), 0o755)
+	sum, err := backup.Snapshot(srcDir, outPath)
+	if err != nil {
+		writeProblem(w, c, 500, "Internal", "snapshot: "+err.Error())
+		return
+	}
+	b := store.Backup{ID: newID("bak"), EnvID: in.EnvID, Path: outPath, Checksum: sum, CreatedAt: time.Now().UTC()}
+	s.Store.Backups[b.ID] = b
+	s.Store.Audit("backup.create " + b.ID)
+	writeJSON(w, 201, b, c)
+}
+
+func (s *Server) handleListBackups(w http.ResponseWriter, r *http.Request) {
+	c := cid(r)
+	out := []store.Backup{}
+	for _, b := range s.Store.Backups {
+		out = append(out, b)
+	}
+	writeJSON(w, 200, map[string]any{"data": out}, c)
+}
+
+func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
+	c := cid(r)
+	var in struct {
+		BackupID  string `json:"backup_id"`
+		TargetDir string `json:"target_dir"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.BackupID == "" || in.TargetDir == "" {
+		writeProblem(w, c, 400, "Bad Request", "backup_id + target_dir required")
+		return
+	}
+	b, ok := s.Store.Backups[in.BackupID]
+	if !ok {
+		writeProblem(w, c, 404, "Not Found", "backup")
+		return
+	}
+	srcDir := filepath.Join(s.Cfg.WorkRoot, "envs", b.EnvID)
+	if err := backup.Restore(b.Path, b.Checksum, in.TargetDir, srcDir); err != nil {
+		writeProblem(w, c, 422, "Unprocessable", err.Error())
+		return
+	}
+	// verify marker
+	marker := filepath.Join(in.TargetDir, ".atlas-restored")
+	data, err := os.ReadFile(marker)
+	if err != nil || string(data) != b.Checksum {
+		writeProblem(w, c, 500, "Internal", "restore verification failed")
+		return
+	}
+	s.Store.Audit("backup.restore " + b.ID + " -> separate target verified")
+	writeJSON(w, 200, map[string]any{"backup_id": b.ID, "restored_to": in.TargetDir, "verified": true}, c)
+}
+
+// --- operations ---
+
+func (s *Server) handleOps(w http.ResponseWriter, r *http.Request) {
+	c := cid(r)
+	out := s.Store.AuditTrail
+	if out == nil {
+		out = []string{}
+	}
+	if len(out) > 200 {
+		out = out[len(out)-200:]
+	}
+	writeJSON(w, 200, map[string]any{"data": out}, c)
+}

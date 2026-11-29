@@ -1,0 +1,1 @@
+# RUNBOOK — Atlas. Start: `go run .` (services/api). Demo: `BASE_URL=... bash scripts/demo.sh` (needs docker for container path). Agent: `go run ./agent --node <id> --token <tok>`. Health: /healthz /readyz /metrics. Rollback: POST /deployments/{id}/rollback. Backup: POST /backups, restore to NEW dir. Compose: infra/docker-compose.yml.

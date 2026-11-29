@@ -1,0 +1,2 @@
+# THREAT_MODEL — Atlas. Scope: self-hosted control plane + enrolled nodes, demo profile.
+STRIDE: spoofing→node tokens/API keys/HMAC webhooks; tampering→digest-pinned deploys, provenance, approvals; repudiation→audit+X-Request-ID; disclosure→AES-GCM secrets, reveal-once tokens, no secret logging; DoS→per-env locks, quotas, timeouts, body caps; elevation→server-side scopes. Container images constrained to built/project tags; arbitrary proxy targets blocked (verified domains only). Out of scope: mTLS, OIDC, KMS. No compliance claims.

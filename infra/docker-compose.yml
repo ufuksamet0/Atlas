@@ -1,0 +1,12 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    ports: ["55440:5432"]
+    environment: {POSTGRES_USER: atlas, POSTGRES_PASSWORD: atlas_dev_only, POSTGRES_DB: atlasdb}
+    volumes: [pgdata:/var/lib/postgresql/data]
+  api:
+    build: ../services/api
+    ports: ["8090:8090"]
+    environment: {ADDR: ":8090", ALLOW_ANON: "true", DATABASE_URL: "postgres://atlas:atlas_dev_only@postgres:5432/atlasdb?sslmode=disable"}
+    depends_on: [postgres]
+volumes: {pgdata: {}}

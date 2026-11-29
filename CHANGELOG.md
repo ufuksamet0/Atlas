@@ -1,0 +1,3 @@
+# Changelog — Atlas
+## 0.2.0 (2026-11-29) — Phase 2 vertical slice: nodes/agent protocol, HMAC webhooks, builds, gated deploys, rollback, domains, services, backup/restore, E2E on real docker, docs.
+## 0.1.0 (2026-11-29) — Phase 0/1 scaffold.

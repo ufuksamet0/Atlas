@@ -1,0 +1,1 @@
+# BENCHMARKS — Atlas. Engineering goals: 3 local/real nodes; deploy duration, rollback time, backup/restore time, downtime under synthetic traffic. Method: hardware/OS/versions + raw output. No fabrication; runs recorded here with provenance.

@@ -1,0 +1,181 @@
+package httpapi
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+
+	"github.com/go-chi/chi/v5"
+	"atlas/api/internal/auth"
+	"atlas/api/internal/config"
+	"atlas/api/internal/store"
+)
+
+type Server struct {
+	Cfg   config.Config
+	Store *store.Memory
+	Locks map[string]*sync.Mutex
+	Mu    sync.Mutex
+}
+
+func NewServer(cfg config.Config) *Server {
+	os.MkdirAll(cfg.WorkRoot, 0o755)
+	return &Server{Cfg: cfg, Store: store.NewMemory(), Locks: map[string]*sync.Mutex{}}
+}
+
+func (s *Server) lockFor(env string) *sync.Mutex {
+	s.Mu.Lock()
+	defer s.Mu.Unlock()
+	if l, ok := s.Locks[env]; ok {
+		return l
+	}
+	l := &sync.Mutex{}
+	s.Locks[env] = l
+	return l
+}
+
+type Problem struct {
+	Type     string `json:"type"`
+	Title    string `json:"title"`
+	Status   int    `json:"status"`
+	Detail   string `json:"detail,omitempty"`
+	Instance string `json:"instance,omitempty"`
+}
+
+func cid(r *http.Request) string {
+	if v := r.Header.Get("X-Request-ID"); v != "" {
+		return v
+	}
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any, c string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Request-ID", c)
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeProblem(w http.ResponseWriter, c string, code int, title, detail string) {
+	writeJSON(w, code, Problem{Type: "https://atlas.local/problems/" + strings.ReplaceAll(strings.ToLower(title), " ", "-"), Title: title, Status: code, Detail: detail, Instance: c}, c)
+}
+
+func (s *Server) key(r *http.Request) (store.APIKey, error) {
+	raw := r.Header.Get("X-API-Key")
+	if raw == "" {
+		raw = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	}
+	if s.Cfg.AdminToken != "" && raw == s.Cfg.AdminToken {
+		return store.APIKey{ID: "admin", Role: "owner", Scopes: []string{"manage"}}, nil
+	}
+	return auth.Validate(s.Store, raw)
+}
+
+func hasScope(have []string, need []string) bool {
+	set := map[string]bool{}
+	for _, x := range have {
+		set[x] = true
+	}
+	return set[need[0]]
+}
+
+func (s *Server) require(next http.HandlerFunc, scopes ...string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		c := cid(r)
+		if len(s.Store.Keys) == 0 && r.URL.Path == "/keys" && r.Method == "POST" {
+			next(w, r)
+			return
+		}
+		k, err := s.key(r)
+		if err != nil {
+			if s.Cfg.AllowAnon && isPublic(r.URL.Path, r.Method) {
+				next(w, r)
+				return
+			}
+			writeProblem(w, c, 401, "Unauthorized", "valid X-API-Key required")
+			return
+		}
+		for _, need := range scopes {
+			if !hasScope(k.Scopes, []string{need}) {
+				writeProblem(w, c, 403, "Forbidden", "need scope "+need)
+				return
+			}
+		}
+		next(w, r)
+	}
+}
+
+func isPublic(p, m string) bool {
+	if p == "/healthz" || p == "/readyz" || p == "/metrics" {
+		return true
+	}
+	if m == "GET" {
+		switch p {
+		case "/nodes", "/projects", "/domains", "/routes", "/services", "/backups", "/operations":
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) Routes() http.Handler {
+	r := chi.NewRouter()
+	r.Get("/healthz", func(w http.ResponseWriter, rq *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}, cid(rq)) })
+	r.Get("/readyz", func(w http.ResponseWriter, rq *http.Request) { writeJSON(w, 200, map[string]any{"ready": true, "db": s.Cfg.DatabaseURL != ""}, cid(rq)) })
+	r.Get("/metrics", s.handleMetrics)
+
+	r.Post("/keys", s.require(s.handleCreateKey, "manage"))
+	r.Get("/keys", s.require(s.handleListKeys, "manage"))
+	r.Delete("/keys/{id}", s.require(s.handleRevokeKey, "manage"))
+
+	r.Post("/nodes/enroll", s.require(s.handleEnroll, "manage"))
+	r.Get("/nodes", s.handleListNodes)
+	r.Post("/nodes/{id}/claim", s.handleClaim)
+	r.Post("/nodes/{id}/rotate", s.require(s.handleRotate, "manage"))
+	r.Post("/nodes/{id}/heartbeat", s.handleHeartbeat)
+	r.Get("/nodes/{id}/metrics", s.handleNodeMetrics)
+	r.Post("/nodes/{id}/revoke", s.require(s.handleRevokeNode, "manage"))
+	r.Get("/nodes/{id}/work", s.handleNodeWork)
+	r.Post("/nodes/{id}/report", s.handleNodeReport)
+	r.Post("/nodes/{id}/sessions", s.require(s.handleSession, "manage"))
+
+	r.Get("/projects", s.handleListProjects)
+	r.Post("/projects", s.require(s.handleCreateProject, "manage"))
+	r.Get("/projects/{id}", s.handleGetProject)
+	r.Get("/projects/{id}/envs", s.handleListEnvs)
+	r.Post("/projects/{id}/envs", s.require(s.handleCreateEnv, "manage"))
+	r.Get("/projects/{id}/secrets", s.require(s.handleListSecrets, "manage"))
+	r.Post("/projects/{id}/secrets", s.require(s.handleCreateSecret, "manage"))
+	r.Post("/git/integrations", s.require(s.handleCreateGit, "manage"))
+	r.Post("/webhooks/git", s.handleWebhook)
+
+	r.Post("/builds", s.require(s.handleBuild, "manage"))
+	r.Get("/builds/{id}", s.handleGetBuild)
+	r.Get("/builds/{id}/logs", s.handleBuildLogs)
+
+	r.Post("/deployments", s.require(s.handleDeploy, "manage"))
+	r.Get("/deployments/{id}", s.handleGetDeploy)
+	r.Post("/deployments/{id}/rollback", s.require(s.handleRollback, "manage"))
+
+	r.Post("/domains", s.require(s.handleCreateDomain, "manage"))
+	r.Get("/domains", s.handleListDomains)
+	r.Post("/domains/{id}/verify", s.require(s.handleVerifyDomain, "manage"))
+	r.Post("/routes", s.require(s.handleCreateRoute, "manage"))
+	r.Get("/routes", s.handleListRoutes)
+
+	r.Post("/services", s.require(s.handleCreateService, "manage"))
+	r.Get("/services", s.handleListServices)
+
+	r.Post("/backups", s.require(s.handleBackup, "manage"))
+	r.Get("/backups", s.handleListBackups)
+	r.Post("/restores", s.require(s.handleRestore, "manage"))
+
+	r.Get("/operations", s.require(s.handleOps, "manage"))
+	return r
+}
