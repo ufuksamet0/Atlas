@@ -1,0 +1,9 @@
+{
+  "n": 30,
+  "min_ms": 1.03,
+  "p50_ms": 1.22,
+  "p95_ms": 1.44,
+  "p99_ms": 1.73,
+  "max_ms": 1.73,
+  "note": "API path only (no docker); container deploy latency measured separately in Phase 2/6 E2E"
+}

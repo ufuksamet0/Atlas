@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 	"sync"
 
 	"github.com/go-chi/chi/v5"
@@ -19,10 +20,12 @@ import (
 )
 
 type Server struct {
-	Cfg   config.Config
-	Store *store.Memory
-	Locks map[string]*sync.Mutex
-	Mu    sync.Mutex
+	Cfg    config.Config
+	Store  *store.Memory
+	Locks  map[string]*sync.Mutex
+	Mu     sync.Mutex
+	rlMu   sync.Mutex
+	rlBk   map[string]*rlBucket
 }
 
 func NewServer(cfg config.Config) *Server {
@@ -104,6 +107,61 @@ func (s *Server) requireNodeCert(w http.ResponseWriter, r *http.Request, id stri
 		return false
 	}
 	return true
+}
+
+type rlBucket struct {
+	tokens float64
+	last   float64
+}
+
+func (s *Server) guardrails(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
+		if r.Method == "POST" || r.Method == "PUT" || r.Method == "PATCH" {
+			if r.ContentLength > 5<<20 {
+				writeProblem(w, cid(r), 413, "Too Large", "body max 5MB")
+				return
+			}
+		}
+		rpm := s.Cfg.RateLimitRPM
+		if rpm > 0 {
+			id := r.Header.Get("X-API-Key")
+			if id == "" {
+				id = "ip:" + r.RemoteAddr
+			}
+			if len(id) > 8 {
+				id = id[:8]
+			}
+			now := float64(time.Now().UnixNano()) / 1e9 / 60.0
+			s.rlMu.Lock()
+			if s.rlBk == nil {
+				s.rlBk = map[string]*rlBucket{}
+			}
+			b, ok := s.rlBk[id]
+			if !ok {
+				b = &rlBucket{tokens: 40, last: now}
+				s.rlBk[id] = b
+			}
+			b.tokens += (now - b.last) * float64(rpm)
+			if b.tokens > 40 {
+				b.tokens = 40
+			}
+			b.last = now
+			if b.tokens < 1 {
+				s.rlMu.Unlock()
+				w.Header().Set("Retry-After", "1")
+				writeProblem(w, cid(r), 429, "Rate Limited", "per-identity rate limit")
+				return
+			}
+			b.tokens--
+			s.rlMu.Unlock()
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) lockFor(env string) *sync.Mutex {
@@ -205,6 +263,7 @@ func isPublic(p, m string) bool {
 
 func (s *Server) Routes() http.Handler {
 	r := chi.NewRouter()
+	r.Use(s.guardrails)
 	// CORS for local demo UI (prod must restrict origins).
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

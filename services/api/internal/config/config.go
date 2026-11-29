@@ -14,6 +14,7 @@ type Config struct {
 	SecretsKey  string
 	WebhookKey  string
 	ReadyTimeout int
+	RateLimitRPM int
 	TLSAddr    string
 }
 
@@ -27,6 +28,7 @@ func FromEnv() Config {
 		SecretsKey:  envOr("SECRETS_KEY", "atlas-dev-only-change-me-32bytes!!"),
 		WebhookKey:  os.Getenv("WEBHOOK_SECRET"),
 		ReadyTimeout: envInt("READY_TIMEOUT_SECS", 60),
+		RateLimitRPM: envInt("RATE_LIMIT_RPM", 300),
 		TLSAddr:     os.Getenv("TLS_ADDR"),
 	}
 }
