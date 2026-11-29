@@ -269,6 +269,16 @@ func LoadFromPostgres(m *Memory, databaseURL string) error {
 		}
 		rows.Close()
 	}
+	// Rebuild capacity reservations from live deployments. Reservations are
+	// runtime state, but a restart must never report a node as empty while it is
+	// actually serving a release.
+	for _, d := range m.Deploys {
+		if d.Status != "succeeded" || d.NodeID == "" {
+			continue
+		}
+		r := m.Resv[d.NodeID]
+		m.Resv[d.NodeID] = [2]int64{r[0] + SlotCPU, r[1] + SlotRAM}
+	}
 	if rows, err := pool.Query(ctx, `SELECT id,name,token,verified,method,created_at FROM domains`); err == nil {
 		for rows.Next() {
 			var x Domain

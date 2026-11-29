@@ -55,12 +55,16 @@ func (s *Server) handleGetProject(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleListEnvs(w http.ResponseWriter, r *http.Request) {
 	c := cid(r)
 	pid := chi.URLParam(r, "id")
-	out := []store.Env{}
+	type envView struct {
+		store.Env
+		Endpoint string `json:"endpoint"`
+	}
+	out := []envView{}
 	for _, e := range s.Store.Envs {
 		if e.ProjectID == pid {
 			rel := s.Store.Releases[e.ID]
 			e.Active = rel.Digest
-			out = append(out, e)
+			out = append(out, envView{Env: e, Endpoint: rel.Endpoint})
 		}
 	}
 	writeJSON(w, 200, map[string]any{"data": out}, c)

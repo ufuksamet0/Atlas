@@ -1,32 +1,38 @@
 openapi: 3.1.0
-info: {title: Atlas, version: 0.2.0}
+info: {title: Atlas, version: 0.6.0}
 servers: [{url: http://localhost:8090}]
 paths:
   /healthz: {get: {responses: {'200': {description: ok}}}}
+  /readyz: {get: {responses: {'200': {description: ready + db flag}}}}
+  /metrics: {get: {responses: {'200': {description: json counters}}}}
+  /metrics/prom: {get: {responses: {'200': {description: prometheus text}}}}
   /nodes/enroll: {post: {responses: {'201': {description: node+token}}}}
-  /nodes: {get: {responses: {'200': {description: list}}}}
+  /nodes: {get: {responses: {'200': {description: list with capacity/reserved/free}}}}
   /projects: {get: {responses: {'200': {}}}, post: {responses: {'201': {}}}}
   /webhooks/git: {post: {responses: {'202': {}, '401': {}}}}
   /builds: {post: {responses: {'201': {}}}}
-  /deployments: {post: {responses: {'200': {}, '201': {}, '409': {}, '422': {}}}}
-  /domains: {get: {responses: {'200': {}}}, post: {responses: {'201': {}}}}
+  /deployments: {post: {responses: {'200': {}, '201': {}, '409': {}, '422': {}}}, get: {parameters: [{name: env_id, in: query}, {name: limit, in: query}], responses: {'200': {description: newest-first list}}}}
+  /domains: {get: {responses: {'200': {description: list with status + method}}}}, post: {responses: {'201': {}}}}
+  /routes: {get: {responses: {'200': {description: list with host + live target}}}}, post: {responses: {'201': {}}}}
+  /routes/export: {get: {responses: {'200': {description: traefik file}}}}
   /services: {get: {responses: {'200': {}}}, post: {responses: {'201': {}}}}
   /backups: {get: {responses: {'200': {}}}, post: {responses: {'201': {}}}}
   /restores: {post: {responses: {'200': {}, '422': {}}}}
-  /keys: {post: {responses: {'201': {}}}}
-  /nodes/{id}/claim: {post: {responses: {'200': {}}}}
+  /operations: {get: {responses: {'200': {}}}}
+  /keys: {post: {responses: {'201': {}}}}, get: {responses: {'200': {}}}}
+  /keys/{id}: {delete: {responses: {'204': {}}}}
+  /nodes/{id}/claim: {post: {responses: {'200': {description: node + client cert}}}}
   /nodes/{id}/heartbeat: {post: {responses: {'200': {}}}}
+  /nodes/{id}/rotate: {post: {responses: {'200': {}}}}
+  /nodes/{id}/revoke: {post: {responses: {'200': {}}}}
   /nodes/{id}/metrics: {get: {responses: {'200': {}}}}
   /nodes/{id}/work: {get: {responses: {'200': {}}}}
   /nodes/{id}/report: {post: {responses: {'200': {}}}}
   /nodes/{id}/sessions: {post: {responses: {'200': {}, '422': {}}}}
-  /projects/{id}/envs: {get: {responses: {'200': {}}}, post: {responses: {'201': {}}}}
-  /projects/{id}/secrets: {get: {responses: {'200': {}}}, post: {responses: {'201': {}}}}
+  /projects/{id}/envs: {get: {responses: {'200': {description: list with endpoint + active digest}}}}, post: {responses: {'201': {}}}}
+  /projects/{id}/secrets: {get: {responses: {'200': {description: names only}}}, post: {responses: {'201': {}}}}
+  /git/integrations: {post: {responses: {'201': {}}}}
   /builds/{id}/logs: {get: {responses: {'200': {}}}}
-  /deployments/{id}/rollback: {post: {responses: {'201': {}, '409': {}}}}
+  /deployments/{id}: {get: {responses: {'200': {}}}}
+  /deployments/{id}/rollback: {post: {responses: {'201': {}, '200': {}, '409': {}, '422': {}}}}
   /domains/{id}/verify: {post: {responses: {'200': {}, '422': {}}}}
-  /restores: {post: {responses: {'200': {}, '422': {}}}}
-  /operations: {get: {responses: {'200': {}}}}
-  /metrics/prom: {get: {responses: {'200': {description: prometheus text}}}}
-  /routes/export: {get: {responses: {'200': {description: traefik file}}}}
-  /nodes/{id}/claim: {post: {responses: {'200': {description: node + client cert}}}}

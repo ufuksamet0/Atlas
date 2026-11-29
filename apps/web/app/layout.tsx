@@ -1,9 +1,25 @@
-"use client";
-export default function RootLayout({ children }: { children: React.ReactNode }) {
-  return (<html lang="en"><body style={{ fontFamily: 'Inter,system-ui', margin: 0, background: '#F8FAFC', color: '#0F172A' }}>
-    <a href="#main">Skip to content</a>
-    <nav aria-label="Primary" style={{ padding: 12, borderBottom: '1px solid #E2E8F0', display: 'flex', gap: 16 }}>
-      <b>Atlas</b><a href="/">Fleet</a><a href="/deployments">Deployments</a><a href="/domains">Domains</a><a href="/backups">Backups</a>
-    </nav><div id="main" style={{ padding: 24, maxWidth: 960 }}>{children}</div>
-  </body></html>);
+import "./globals.css";
+import Nav from "./components/nav";
+import type { ReactNode } from "react";
+
+export const metadata = {
+  title: "Atlas — deployment control plane",
+  description: "Self-hosted deployment control plane: node fleet, digests, readiness-gated releases.",
+};
+
+export default function RootLayout({ children }: { children: ReactNode }) {
+  return (
+    <html lang="en">
+      <body>
+        <a className="skip" href="#main">Skip to content</a>
+        <div className="shell">
+          <aside className="side">
+            <div className="brand"><span className="dot" aria-hidden="true" />Atlas</div>
+            <Nav />
+          </aside>
+          <main id="main" className="main">{children}</main>
+        </div>
+      </body>
+    </html>
+  );
 }

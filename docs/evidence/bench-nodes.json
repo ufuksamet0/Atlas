@@ -1,0 +1,39 @@
+{
+  "stale_containers_removed": 29,
+  "build_backend": "docker",
+  "digest": "sha256:30968d6d720d8528424ace31afadea083db8b64d3bbd55d96dd776c01fcf8a97",
+  "nodes": 3,
+  "node_capacity": {
+    "cpu_mcores": 2000,
+    "ram_mb": 2048
+  },
+  "rolling_deploys": 6,
+  "rolling_wall_ms": 12373.4,
+  "rolling_ms_each": [
+    1529.1,
+    2441.2,
+    2061.0,
+    2160.9,
+    2123.6,
+    2057.6
+  ],
+  "rolling_p50_ms": 2061.0,
+  "rolling_p95_ms": 2441.2,
+  "rolling_reserved_ram_after": 512,
+  "spread_distribution": {
+    "node_2b22b0f769c70b17cd979e16": 3,
+    "node_f65cf38c175a59d3d7294dd9": 2,
+    "node_f465684cf7b353aecc7a1c45": 1
+  },
+  "scheduling_fits": 12,
+  "capacity_limit_expected": 12,
+  "exhaustion_rejected": 1,
+  "exhaustion_error": {
+    "type": "https://atlas.local/problems/unprocessable",
+    "title": "Unprocessable",
+    "status": 422,
+    "detail": "no eligible node with capacity",
+    "instance": "fe8de9f1fb40be6e"
+  },
+  "note": "in-VM docker via DOCKER_BIN; real image-id digests; per-env lock serialises rollouts"
+}

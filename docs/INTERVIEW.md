@@ -1,0 +1,12 @@
+# Interview Q bank — Atlas
+
+1. Why is the build digest the docker image ID, not a hash of the commit? (A content hash can't be `docker run`; the runner needs the real ID. Early Phase 6 fabricated a sha256 and all 6 bench deploys failed `image not present` — the fix made the digest the `docker images --no-trunc` ID and rejects non-runnable deterministic digests with 422.)
+2. How does blue/green avoid killing the live container on a bad deploy? (Each env owns a unique even/odd port pair; the candidate starts in the idle slot and the old container stops only after the readiness probe returns 2xx. Before this, same-slot deploys destroyed the live container while the pointer still said "kept".)
+3. How did you find the capacity leak? (Stronger assertion: 6 rolling deploys must leave exactly 1 slot reserved. It grew 6×; `retirePrevious` now marks the replaced deploy `superseded` and frees its reservation — covered by `TestRetirePreviousReleasesCapacity`.)
+4. Rollback broke when you added `superseded`. Why? (The handler only accepted `succeeded` as "previous", so rollback answered 409. Fix: `succeeded` or `superseded`, older than current, different digest — `TestRollbackFindsSupersededRelease`.)
+5. Two envs got the same host port. Root cause? (crc32 → 500 bases can collide. Fix: `slotPorts` allocator hands out each pair once, remembers it in memory, and recovers it from the persisted release endpoint after restart — `TestSlotPortsUnique`, `TestSlotPortsRecoversFromRelease`.)
+6. Restart showed nodes 100% free while serving traffic. Fix? (Reservations are runtime state; on boot `LoadFromPostgres` rebuilds them from `succeeded` deployments — `TestLoadRebuildsReservations`, PG-gated.)
+7. Why does the bench report 429 retries instead of hiding them? (The per-identity limiter is a feature; 3 retries with backoff, sleeps excluded from timings, count published.)
+8. What's the ~2 s rolling-deploy cost? (`docker run` + 500 ms readiness ticks, per-env lock serialises rollouts — control-plane overhead is ~3 ms p50 per the API bench.)
+9. mTLS vs bearer on the heartbeat path? (Agent plane 8443 requires client cert; bearer returns 401 `agent plane requires mTLS` — screenshot run hit exactly this before switching to certs.)
+10. What is honestly unverified? (Multi-replica control plane, real DNS TXT in this environment, Traefik/K3s/WireGuard/S3/OIDC behind typed stubs, production network latency.)

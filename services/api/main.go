@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"atlas/api/internal/config"
+	"atlas/api/internal/deploy"
 	"atlas/api/internal/httpapi"
 	"atlas/api/internal/store"
 )
@@ -32,7 +33,7 @@ func main() {
 			}
 		}()
 	}
-	log.Printf("atlas listening on %s (anon=%v db=%v tls=%v)", cfg.Addr, cfg.AllowAnon, cfg.DatabaseURL != "", cfg.TLSAddr != "")
+	log.Printf("atlas listening on %s (anon=%v db=%v tls=%v docker=%s)", cfg.Addr, cfg.AllowAnon, cfg.DatabaseURL != "", cfg.TLSAddr != "", deploy.DockerStatus())
 	if err := http.ListenAndServe(cfg.Addr, s.Routes()); err != nil {
 		log.Fatal(err)
 	}

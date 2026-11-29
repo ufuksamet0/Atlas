@@ -35,7 +35,14 @@ func (s *Server) handleListDomains(w http.ResponseWriter, r *http.Request) {
 	c := cid(r)
 	out := []any{}
 	for _, d := range s.Store.Domains {
-		out = append(out, map[string]any{"id": d.ID, "name": d.Name, "verified": d.Verified, "method": d.Method})
+		status := "pending"
+		if d.Verified {
+			status = "verified"
+		}
+		out = append(out, map[string]any{
+			"id": d.ID, "name": d.Name, "status": status,
+			"verified": d.Verified, "method": d.Method,
+		})
 	}
 	writeJSON(w, 200, map[string]any{"data": out}, c)
 }
@@ -104,9 +111,19 @@ func (s *Server) handleCreateRoute(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleListRoutes(w http.ResponseWriter, r *http.Request) {
 	c := cid(r)
-	out := []store.Route{}
+	// Routes are joined with the domain name and the env's live endpoint so a
+	// caller does not have to resolve two more lookups to render a table.
+	out := []map[string]any{}
 	for _, x := range s.Store.Routes {
-		out = append(out, x)
+		host := ""
+		if d, ok := s.Store.Domains[x.DomainID]; ok {
+			host = d.Name
+		}
+		target := s.Store.Releases[x.EnvID].Endpoint
+		out = append(out, map[string]any{
+			"id": x.ID, "domain_id": x.DomainID, "env_id": x.EnvID,
+			"host": host, "target": target,
+		})
 	}
 	writeJSON(w, 200, map[string]any{"data": out}, c)
 }

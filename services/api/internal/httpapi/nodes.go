@@ -112,10 +112,25 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	c := cid(r)
-	out := []store.Node{}
+	// nodeView adds live capacity accounting so operators can see why a
+	// deployment is rejected for lack of capacity.
+	type nodeView struct {
+		store.Node
+		Capacity map[string]int64 `json:"capacity"`
+		Reserved map[string]int64 `json:"reserved"`
+		Free     map[string]int64 `json:"free"`
+	}
+	out := []nodeView{}
 	for _, n := range s.Store.Nodes {
 		n.Healthy = s.healthOf(n.ID)
-		out = append(out, n)
+		b := s.Store.Beats[n.ID]
+		res := s.Store.Resv[n.ID]
+		out = append(out, nodeView{
+			Node:     n,
+			Capacity: map[string]int64{"cpu_mcores": int64(b.CPU), "ram_mb": b.RAM},
+			Reserved: map[string]int64{"cpu_mcores": res[0], "ram_mb": res[1]},
+			Free:     map[string]int64{"cpu_mcores": int64(b.CPU) - res[0], "ram_mb": b.RAM - res[1]},
+		})
 	}
 	writeJSON(w, 200, map[string]any{"data": out}, c)
 }

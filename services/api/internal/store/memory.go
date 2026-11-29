@@ -7,6 +7,12 @@ import (
 	"time"
 )
 
+// SlotCPU and SlotRAM are the per-release reservation used by the scheduler.
+const (
+	SlotCPU int64 = 500
+	SlotRAM int64 = 512
+)
+
 type Node struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`

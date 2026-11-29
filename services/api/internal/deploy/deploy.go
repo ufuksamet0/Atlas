@@ -4,34 +4,50 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"os/exec"
+	"strings"
 	"time"
+
+	"atlas/api/internal/dockercli"
 )
 
 // Candidate lifecycle against real runtimes when available, record-only otherwise.
 // Readiness: HTTP probe to candidate; only healthy candidates become active.
 
-func dockerOK() bool {
-	return exec.Command("docker", "info").Run() == nil
+// DockerStatus reports how the docker backend resolves (for diagnostics).
+func DockerStatus() string { return dockercli.Status() }
+
+// ImagePresent reports whether ref resolves to an image in the daemon.
+func ImagePresent(ref string) bool {
+	return dockercli.Args("image", "inspect", ref).Run() == nil
 }
 
 // StartCandidate runs image (docker) or records intent. Returns endpoint + backend.
 func StartCandidate(name, image, port string) (endpoint, backend string, err error) {
-	if dockerOK() {
-		_ = exec.Command("docker", "rm", "-f", name).Run()
-		cmd := exec.Command("docker", "run", "-d", "--name", name, "-p", port+":8000", image)
-		if out, e := cmd.CombinedOutput(); e != nil {
-			return "", "docker", fmt.Errorf("docker run: %s: %w", string(out), e)
-		}
-		return "http://127.0.0.1:" + port, "docker", nil
+	if !dockercli.OK() {
+		return "", "recorded", nil
 	}
-	return "", "recorded", nil
+	if !ImagePresent(image) {
+		return "", "docker", fmt.Errorf("image %s not present in daemon — build it with the docker backend first", short(image))
+	}
+	_ = dockercli.Args("rm", "-f", name).Run()
+	out, e := dockercli.Args("run", "-d", "--name", name, "-p", port+":8000", image).CombinedOutput()
+	if e != nil {
+		return "", "docker", fmt.Errorf("docker run: %s: %w", strings.TrimSpace(string(out)), e)
+	}
+	return "http://127.0.0.1:" + port, "docker", nil
 }
 
 func StopCandidate(name string) {
-	if dockerOK() {
-		_ = exec.Command("docker", "rm", "-f", name).Run()
+	if dockercli.OK() {
+		_ = dockercli.Args("rm", "-f", name).Run()
 	}
+}
+
+func short(s string) string {
+	if len(s) > 19 {
+		return s[:19]
+	}
+	return s
 }
 
 // Ready polls endpoint until 2xx or timeout. False = keep old release.

@@ -24,8 +24,9 @@ type Server struct {
 	Store  *store.Memory
 	Locks  map[string]*sync.Mutex
 	Mu     sync.Mutex
-	rlMu   sync.Mutex
-	rlBk   map[string]*rlBucket
+	rlMu     sync.Mutex
+	rlBk     map[string]*rlBucket
+	portBase map[string]int
 }
 
 func NewServer(cfg config.Config) *Server {
@@ -312,6 +313,7 @@ func (s *Server) Routes() http.Handler {
 	r.Get("/builds/{id}/logs", s.handleBuildLogs)
 
 	r.Post("/deployments", s.require(s.handleDeploy, "manage"))
+	r.Get("/deployments", s.require(s.handleListDeploys, "manage"))
 	r.Get("/deployments/{id}", s.handleGetDeploy)
 	r.Post("/deployments/{id}/rollback", s.require(s.handleRollback, "manage"))
 

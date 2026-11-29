@@ -4,9 +4,11 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
+
+	"atlas/api/internal/dockercli"
 )
 
 // Result: immutable digest + provenance. Docker when a Dockerfile exists and the
@@ -18,39 +20,38 @@ type Result struct {
 	Provenance map[string]string
 }
 
-func dockerOK() bool {
-	r := exec.Command("docker", "info")
-	r.Env = os.Environ()
-	return r.Run() == nil
-}
-
+// Run builds repoDir. On the docker backend the digest is the real image ID,
+// which is what `docker run` accepts, and the tag is recorded in provenance.
 func Run(workRoot, projectID, commit, repoDir string) Result {
 	ts := time.Now().UTC().Format(time.RFC3339)
 	df := filepath.Join(repoDir, "Dockerfile")
 	dfBytes, _ := os.ReadFile(df)
-	if len(dfBytes) > 0 && dockerOK() {
+	if len(dfBytes) > 0 && dockercli.OK() {
 		tag := fmt.Sprintf("atlas-local/%s:%s", projectID, shortSHA(commit)[:12])
-		cmd := exec.Command("docker", "build", "-q", "-t", tag, repoDir)
-		out, err := cmd.CombinedOutput()
+		out, err := dockercli.Args("build", "-q", "-t", tag, repoDir).CombinedOutput()
 		logs := []string{fmt.Sprintf("docker build tag=%s", tag), string(out)}
 		if err != nil {
 			logs = append(logs, "build failed: "+err.Error())
 			return Result{Digest: "", Backend: "docker", Logs: logs,
 				Provenance: map[string]string{"commit": commit, "builder": "docker", "at": ts, "ok": "false"}}
 		}
-		iq := exec.Command("docker", "images", "--no-trunc", "--format", "{{.ID}}", tag)
-		idOut, _ := iq.Output()
-		digest := "sha256:" + shortSHA(string(idOut)+commit)
-		logs = append(logs, "digest="+digest)
-		return Result{Digest: digest, Backend: "docker", Logs: logs,
+		idOut, ierr := dockercli.Args("images", "--no-trunc", "--format", "{{.ID}}", tag).Output()
+		imageID := strings.TrimSpace(string(idOut))
+		if ierr != nil || !strings.HasPrefix(imageID, "sha256:") {
+			logs = append(logs, "image id lookup failed: "+ierr.Error())
+			return Result{Digest: "", Backend: "docker", Logs: logs,
+				Provenance: map[string]string{"commit": commit, "builder": "docker", "at": ts, "ok": "false"}}
+		}
+		logs = append(logs, "digest="+imageID)
+		return Result{Digest: imageID, Backend: "docker", Logs: logs,
 			Provenance: map[string]string{"commit": commit, "builder": "docker", "at": ts, "ok": "true", "tag": tag}}
 	}
 	h := sha256.New()
 	h.Write([]byte(commit + "\x00" + string(dfBytes)))
 	digest := fmt.Sprintf("sha256:%x", h.Sum(nil))
 	return Result{Digest: digest, Backend: "deterministic",
-		Logs:       []string{"no Dockerfile or no daemon: deterministic digest"},
-		Provenance: map[string]string{"commit": commit, "builder": "deterministic", "at": ts, "ok": "true"}}
+		Logs:       []string{"no Dockerfile or no daemon: deterministic digest (not runnable)"},
+		Provenance: map[string]string{"commit": commit, "builder": "deterministic", "at": ts, "ok": "false", "runnable": "false"}}
 }
 
 func shortSHA(s string) string {

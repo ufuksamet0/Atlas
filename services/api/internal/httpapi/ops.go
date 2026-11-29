@@ -6,8 +6,10 @@ import (
 	"hash/crc32"
 	"fmt"
 	"net/http"
+	"strings"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"time"
 
@@ -132,8 +134,13 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, c, 404, "Not Found", "environment")
 		return
 	}
-	if _, ok := s.Store.Images[in.Digest]; !ok {
+	img, ok := s.Store.Images[in.Digest]
+	if !ok {
 		writeProblem(w, c, 422, "Unprocessable", "unknown image digest — build it first")
+		return
+	}
+	if img.Provenance["runnable"] == "false" {
+		writeProblem(w, c, 422, "Unprocessable", "image has no runnable artifact (deterministic build without docker daemon)")
 		return
 	}
 	lk := s.lockFor(in.EnvID)
@@ -142,7 +149,7 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer lk.Unlock()
-	const needCPU, needRAM = int64(500), int64(512)
+	needCPU, needRAM := store.SlotCPU, store.SlotRAM
 	nodeID, ok := fitNode(s, needCPU, needRAM)
 	if !ok {
 		writeProblem(w, c, 422, "Unprocessable", "no eligible node with capacity")
@@ -165,14 +172,17 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 // active pointer only on success. The old release (container + pointer) is kept
 // on any failure. Caller must hold the per-env lock.
 func (s *Server) activate(ctx context.Context, envID, digest, nodeID string) (string, *store.Deployment) {
-	const needCPU, needRAM = int64(500), int64(512)
+	needCPU, needRAM := store.SlotCPU, store.SlotRAM
 	res := s.Store.Resv[nodeID]
 	s.Store.Resv[nodeID] = [2]int64{res[0] + needCPU, res[1] + needRAM}
 	d := store.Deployment{ID: newID("dep"), EnvID: envID, Digest: digest, NodeID: nodeID, Status: "running", CreatedAt: time.Now().UTC()}
 	s.Store.Deploys[d.ID] = d
 	s.Store.Audit("deploy.start " + d.ID + " digest=" + shortDigest(digest))
 	store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
-	name, port := slotFor(envID)
+	prevEndpoint := s.Store.Releases[envID].Endpoint
+	names, ports := s.slotPorts(envID)
+	slot := idleSlot(ports, prevEndpoint)
+	name, port := names[slot], ports[slot]
 	img := s.Store.Images[digest]
 	ref := img.Provenance["tag"]
 	if ref == "" {
@@ -192,6 +202,12 @@ func (s *Server) activate(ctx context.Context, envID, digest, nodeID string) (st
 		d.Status = "succeeded"
 		s.Store.Deploys[d.ID] = d
 		s.Store.Releases[envID] = store.Release{EnvID: envID, Digest: digest, Endpoint: endpoint}
+		// Only now retire the previous container: the new one already serves traffic.
+		if prevEndpoint != "" && prevEndpoint != endpoint {
+			deploy.StopCandidate(names[1-slot])
+		}
+		// The replaced release no longer occupies capacity on its node.
+		s.retirePrevious(envID, d.ID)
 		s.Store.Audit("deploy.succeeded " + d.ID + " active=" + shortDigest(digest))
 		store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
 		s.exportRoutes()
@@ -206,10 +222,86 @@ func (s *Server) activate(ctx context.Context, envID, digest, nodeID string) (st
 	return "", &d
 }
 
-// slotFor returns the deterministic container slot + host port for an env.
-func slotFor(envID string) (name string, port string) {
-	h := crc32.ChecksumIEEE([]byte(envID))
-	return "atlas-env-" + envID[:8], fmt.Sprintf("%d", 18000+int(h%1000))
+// slotPorts returns the env's blue/green slot names and host ports. The base
+// port is allocated once per env and remembered (in memory, and recoverable from
+// the release endpoint after a restart), so two environments can never claim the
+// same port pair.
+func (s *Server) slotPorts(envID string) (names [2]string, ports [2]string) {
+	base := 0
+	if ep := s.Store.Releases[envID].Endpoint; ep != "" {
+		if i := strings.LastIndex(ep, ":"); i > 0 {
+			if p, err := strconv.Atoi(ep[i+1:]); err == nil {
+				base = p - p%2
+			}
+		}
+	}
+	if base == 0 {
+		s.Mu.Lock()
+		if s.portBase == nil {
+			s.portBase = map[string]int{}
+		}
+		base = s.portBase[envID]
+		if base == 0 {
+			used := map[int]bool{}
+			for id, rel := range s.Store.Releases {
+				if id == envID || rel.Endpoint == "" {
+					continue
+				}
+				if i := strings.LastIndex(rel.Endpoint, ":"); i > 0 {
+					if p, err := strconv.Atoi(rel.Endpoint[i+1:]); err == nil {
+						b := p - p%2
+						used[b], used[b+1] = true, true
+					}
+				}
+			}
+			for id, b := range s.portBase {
+				if id != envID {
+					used[b], used[b+1] = true, true
+				}
+			}
+			start := (18000 + int(crc32.ChecksumIEEE([]byte(envID))%500)*2 - 18000) / 2
+			for i := 0; i < 500; i++ {
+				cand := 18000 + ((start+i)%500)*2
+				if !used[cand] && !used[cand+1] {
+					base = cand
+					break
+				}
+			}
+			if base == 0 {
+				base = 18000 + start*2 // exhausted: deterministic fallback, start will fail loudly
+			}
+			s.portBase[envID] = base
+		}
+		s.Mu.Unlock()
+	}
+	for i := range 2 {
+		names[i] = fmt.Sprintf("atlas-env-%s-%s", envID[:8], string(rune('a'+i)))
+		ports[i] = fmt.Sprintf("%d", base+i)
+	}
+	return names, ports
+}
+
+// idleSlot returns the index of the slot that is not serving the live release.
+func idleSlot(ports [2]string, activeEndpoint string) int {
+	if strings.HasSuffix(activeEndpoint, ":"+ports[0]) {
+		return 1
+	}
+	return 0
+}
+
+// retirePrevious marks the env's current succeeded release as superseded and
+// frees the capacity it reserved, so rolling deploys do not leak node capacity.
+func (s *Server) retirePrevious(envID, keepID string) {
+	needCPU, needRAM := store.SlotCPU, store.SlotRAM
+	for id, d := range s.Store.Deploys {
+		if id == keepID || d.EnvID != envID || d.Status != "succeeded" {
+			continue
+		}
+		d.Status = "superseded"
+		s.Store.Deploys[id] = d
+		release(s, d.NodeID, needCPU, needRAM)
+		s.Store.Audit("deploy.superseded " + id)
+	}
 }
 
 func release(s *Server, node string, cpu, ram int64) {
@@ -232,6 +324,36 @@ func shortDigest(d string) string {
 	return d
 }
 
+// handleListDeploys lists deployments newest first, optionally filtered by env.
+// Read-only and authenticated: deployment history reveals digests and nodes.
+func (s *Server) handleListDeploys(w http.ResponseWriter, r *http.Request) {
+	c := cid(r)
+	envID := r.URL.Query().Get("env_id")
+	limit := 50
+	if v := r.URL.Query().Get("limit"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			if n < 1 {
+				n = 1
+			}
+			if n > 200 {
+				n = 200
+			}
+			limit = n
+		}
+	}
+	out := []store.Deployment{}
+	for _, d := range s.Store.Deploys {
+		if envID == "" || d.EnvID == envID {
+			out = append(out, d)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	writeJSON(w, 200, map[string]any{"data": out, "count": len(out)}, c)
+}
+
 func (s *Server) handleGetDeploy(w http.ResponseWriter, r *http.Request) {
 	c := cid(r)
 	d, ok := s.Store.Deploys[chi.URLParam(r, "id")]
@@ -250,12 +372,22 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, c, 404, "Not Found", "deployment")
 		return
 	}
-	// find previous succeeded digest for env
+	// Previous release = the newest deployment for this env that started before
+	// this one and used a different digest. Superseded deployments count: they
+	// were live before being replaced, and their capacity was already freed.
 	var prev string
 	var at time.Time
 	for _, x := range s.Store.Deploys {
-		if x.EnvID == d.EnvID && x.Status == "succeeded" && x.Digest != d.Digest && x.CreatedAt.After(at) {
-			// latest succeeded different digest
+		if x.EnvID != d.EnvID || x.Digest == d.Digest {
+			continue
+		}
+		if x.Status != "succeeded" && x.Status != "superseded" {
+			continue
+		}
+		if !x.CreatedAt.Before(d.CreatedAt) {
+			continue
+		}
+		if x.CreatedAt.After(at) {
 			prev, at = x.Digest, x.CreatedAt
 		}
 	}
@@ -292,7 +424,7 @@ func (s *Server) rollbackTo(c string, d store.Deployment, prev string) (*store.D
 		return nil, 409
 	}
 	defer lk.Unlock()
-	const needCPU, needRAM = int64(500), int64(512)
+	needCPU, needRAM := store.SlotCPU, store.SlotRAM
 	nodeID, ok := fitNode(s, needCPU, needRAM)
 	if !ok {
 		return nil, 422
