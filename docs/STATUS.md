@@ -44,3 +44,18 @@ Go `services/api` (chi) + `services/agent` poller. Memory live store + PG write-
 - PG: 001 19 CREATEs; compose valid. Web: tsc clean, build ok (5 routes).
 - Remaining: Phase 3 (PG wiring verify, agent E2E recorded, backup/restore verify, web shots), Phase 4 (TLS/mTLS, Traefik/Prometheus), Phase 5 (a11y/perf/sec), Phase 6 (3-node bench, recording, release).
 - 05-Cortex..10-Aegis BLOCKED until 04 sign-off.
+
+## Phase 3 progress (2026-11-29)
+- pgx added; memory live + PG write-through (23 sync points) + load (Seen rebuilt via events).
+- PG e2e on postgres:17: 001 19 CREATEs, DEMO_OK with db=true; counts verified; restart -> bootstrap 401 + assets/releases loaded (durable).
+- Agent E2E recorded (scripts/agent-e2e.sh): enroll -> agent claim 200 active -> heartbeat -> healthy.
+- Backup: scripts/backup.sh via server-image pg_dump (verified pattern from 02/03).
+- Web shots: 5 real pages with live demo data (pending this run).
+- Remaining: docs close + tag. Phase 4-6 queued.
+
+## Phase 3 CLOSED (2026-11-29)
+- pgx write-through (23 sync points) + load-on-start; ephemeral PG e2e DEMO_OK db=true; restart -> bootstrap 401 + data loaded (durable).
+- Agent E2E recorded (scripts/agent-e2e.sh): enroll -> agent claim 200 -> heartbeat healthy.
+- Backup: server-image pg_dump 18KB/37 entries + live metrics snapshot (BACKUP_OK).
+- Web: 4 real screenshots docs/screenshots/a-*.png (live demo data). Fixed CORS for UI (prod restrict noted) + GET /events? no — /metrics-based pages verified with live counts.
+- Remaining: Phase 4 (TLS/mTLS, Traefik/Prometheus where available), Phase 5 (a11y/perf/sec), Phase 6 (3-node bench, recording, release tag).

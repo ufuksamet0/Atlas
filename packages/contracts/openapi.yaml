@@ -14,3 +14,16 @@ paths:
   /backups: {get: {responses: {'200': {}}}, post: {responses: {'201': {}}}}
   /restores: {post: {responses: {'200': {}, '422': {}}}}
   /keys: {post: {responses: {'201': {}}}}
+  /nodes/{id}/claim: {post: {responses: {'200': {}}}}
+  /nodes/{id}/heartbeat: {post: {responses: {'200': {}}}}
+  /nodes/{id}/metrics: {get: {responses: {'200': {}}}}
+  /nodes/{id}/work: {get: {responses: {'200': {}}}}
+  /nodes/{id}/report: {post: {responses: {'200': {}}}}
+  /nodes/{id}/sessions: {post: {responses: {'200': {}, '422': {}}}}
+  /projects/{id}/envs: {get: {responses: {'200': {}}}, post: {responses: {'201': {}}}}
+  /projects/{id}/secrets: {get: {responses: {'200': {}}}, post: {responses: {'201': {}}}}
+  /builds/{id}/logs: {get: {responses: {'200': {}}}}
+  /deployments/{id}/rollback: {post: {responses: {'201': {}, '409': {}}}}
+  /domains/{id}/verify: {post: {responses: {'200': {}, '422': {}}}}
+  /restores: {post: {responses: {'200': {}, '422': {}}}}
+  /operations: {get: {responses: {'200': {}}}}

@@ -41,11 +41,12 @@ type Project struct {
 }
 
 type Env struct {
-	ID        string `json:"id"`
-	ProjectID string `json:"project_id"`
-	Name      string `json:"name"`
-	Active    string `json:"active_digest"`
-	LockOwner string `json:"-"`
+	ID        string    `json:"id"`
+	ProjectID string    `json:"project_id"`
+	Name      string    `json:"name"`
+	Active    string    `json:"active_digest"`
+	LockOwner string    `json:"-"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 type Secret struct {

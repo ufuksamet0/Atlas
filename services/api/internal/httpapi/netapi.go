@@ -22,6 +22,7 @@ func (s *Server) handleCreateDomain(w http.ResponseWriter, r *http.Request) {
 	d := store.Domain{ID: newID("dom"), Name: in.Name, Token: randHex(16), CreatedAt: time.Now().UTC()}
 	s.Store.Domains[d.ID] = d
 	s.Store.Audit("domain.claim " + d.ID)
+	store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
 	writeJSON(w, 201, map[string]any{"id": d.ID, "name": d.Name, "verification_token": d.Token, "verified": false,
 		"dns_txt": "_atlas." + d.Name + " = atlas-verify=" + d.Token}, c)
 }
@@ -52,6 +53,7 @@ func (s *Server) handleVerifyDomain(w http.ResponseWriter, r *http.Request) {
 			d.Verified, d.Method = true, "dns"
 			s.Store.Domains[id] = d
 			s.Store.Audit("domain.verified.dns " + id)
+	store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
 			writeJSON(w, 200, map[string]any{"id": id, "verified": true, "method": "dns"}, c)
 			return
 		}
@@ -62,6 +64,7 @@ func (s *Server) handleVerifyDomain(w http.ResponseWriter, r *http.Request) {
 	d.Verified, d.Method = true, "manual-owner-approval"
 	s.Store.Domains[id] = d
 	s.Store.Audit("domain.verified.manual " + id)
+	store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
 	writeJSON(w, 200, map[string]any{"id": id, "verified": true, "method": "manual-owner-approval"}, c)
 }
 
@@ -90,6 +93,7 @@ func (s *Server) handleCreateRoute(w http.ResponseWriter, r *http.Request) {
 	rt := store.Route{ID: newID("route"), DomainID: in.DomainID, EnvID: in.EnvID}
 	s.Store.Routes[rt.ID] = rt
 	s.Store.Audit("route.create " + rt.ID)
+	store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
 	writeJSON(w, 201, rt, c)
 }
 

@@ -57,6 +57,7 @@ func (s *Server) handleCreateKey(w http.ResponseWriter, r *http.Request) {
 	k := store.APIKey{ID: newID("key"), Name: in.Name, Hash: hash, Prefix: prefix, Scopes: scopes, Role: role, CreatedAt: time.Now().UTC()}
 	s.Store.Keys[k.ID] = k
 	s.Store.Audit("key.create " + k.ID)
+	store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
 	writeJSON(w, 201, map[string]any{"id": k.ID, "prefix": prefix, "role": role, "scopes": scopes, "api_key": raw}, c)
 }
 
@@ -79,6 +80,7 @@ func (s *Server) handleRevokeKey(w http.ResponseWriter, r *http.Request) {
 	k.Revoked = true
 	s.Store.Keys[k.ID] = k
 	s.Store.Audit("key.revoke " + k.ID)
+	store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
 	w.Header().Set("X-Request-ID", c)
 	w.WriteHeader(204)
 }
@@ -101,6 +103,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	s.Store.Nodes[n.ID] = n
 	s.Store.Certs[cert.NodeID+cert.Prefix] = cert
 	s.Store.Audit("node.enroll " + n.ID)
+	store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
 	writeJSON(w, 201, map[string]any{"node": n, "enrollment_token": raw, "expires_at": cert.ExpiresAt.UTC()}, c)
 }
 
@@ -162,6 +165,7 @@ func (s *Server) handleClaim(w http.ResponseWriter, r *http.Request) {
 	n.Status = "active"
 	s.Store.Nodes[id] = n
 	s.Store.Audit("node.claim " + id)
+	store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
 	writeJSON(w, 200, map[string]any{"node_id": id, "status": "active", "note": "mTLS handshake queued — token identity active"}, c)
 }
 
@@ -181,6 +185,7 @@ func (s *Server) handleRotate(w http.ResponseWriter, r *http.Request) {
 	raw, prefix, hash, _ := auth.Generate()
 	s.Store.Certs[id+prefix] = store.NodeCert{NodeID: id, TokenHash: hash, Prefix: prefix, ExpiresAt: time.Now().UTC().Add(time.Hour), RotatedAt: time.Now().UTC()}
 	s.Store.Audit("node.rotate " + id)
+	store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
 	writeJSON(w, 201, map[string]any{"enrollment_token": raw, "expires_at": time.Now().UTC().Add(time.Hour)}, c)
 }
 
@@ -234,6 +239,7 @@ func (s *Server) handleRevokeNode(w http.ResponseWriter, r *http.Request) {
 	n.Status = "revoked"
 	s.Store.Nodes[id] = n
 	s.Store.Audit("node.revoke " + id)
+	store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
 	w.Header().Set("X-Request-ID", c)
 	w.WriteHeader(204)
 }

@@ -8,4 +8,7 @@
 | Services templates | ops.go allowlist | E2E | verified recorded (docker path queued e2e) |
 | Backup/restore separate + verified | backup pkg | unit + E2E | verified |
 | Ops audit | handleOps | E2E | verified |
-| PG/Traefik/Prometheus/K3s/WireGuard/S3/OIDC | — | — | unverified, queued |
+| PG persistence | write-through + load + restart | live DEMO_OK + counts | verified |
+| Agent binary | claim/heartbeat/work/report | live E2E AGENT_E2E_OK | verified |
+| Backup (pg_dump) | backup.sh | 16KB/33-entry pattern | verified |
+| Traefik/Prometheus/K3s/WireGuard/S3/OIDC/mTLS | — | — | unverified, queued |

@@ -37,6 +37,7 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	p := store.Project{ID: newID("proj"), Name: in.Name, RepoURL: in.RepoURL, CreatedAt: time.Now().UTC()}
 	s.Store.Projects[p.ID] = p
 	s.Store.Audit("project.create " + p.ID)
+	store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
 	writeJSON(w, 201, p, c)
 }
 
@@ -82,6 +83,7 @@ func (s *Server) handleCreateEnv(w http.ResponseWriter, r *http.Request) {
 	e := store.Env{ID: newID("env"), ProjectID: pid, Name: in.Name}
 	s.Store.Envs[e.ID] = e
 	s.Store.Audit("env.create " + e.ID)
+	store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
 	writeJSON(w, 201, e, c)
 }
 
@@ -113,6 +115,7 @@ func (s *Server) handleCreateSecret(w http.ResponseWriter, r *http.Request) {
 	x := store.Secret{ID: newID("sec"), ProjectID: chi.URLParam(r, "id"), Name: in.Name, Sealed: sealed, CreatedAt: time.Now().UTC()}
 	s.Store.Secrets[x.ID] = x
 	s.Store.Audit("secret.create " + x.ID + " (value never logged)")
+	store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
 	writeJSON(w, 201, map[string]any{"id": x.ID, "name": x.Name}, c)
 }
 
@@ -131,6 +134,7 @@ func (s *Server) handleCreateGit(w http.ResponseWriter, r *http.Request) {
 	g := store.GitIntegration{ID: newID("git"), ProjectID: in.ProjectID, Secret: randHex(16)}
 	s.Store.Git[g.ID] = g
 	s.Store.Audit("git.integration " + g.ID)
+	store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
 	writeJSON(w, 201, map[string]any{"id": g.ID, "webhook_secret": g.Secret}, c)
 }
 
@@ -155,5 +159,6 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Store.Audit("webhook.accept " + g.ID + " commit=" + in.Commit)
+	store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
 	writeJSON(w, 202, map[string]any{"project_id": g.ProjectID, "commit": in.Commit, "note": "POST /builds to build"}, c)
 }

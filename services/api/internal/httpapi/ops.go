@@ -48,6 +48,7 @@ func (s *Server) handleBuild(w http.ResponseWriter, r *http.Request) {
 	s.Store.Builds[b.ID] = b
 	s.Store.Logs[b.ID] = []string{"build started commit=" + in.Commit}
 	s.Store.Audit("build.start " + b.ID)
+	store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
 	res := build.Run(s.Cfg.WorkRoot, in.ProjectID, in.Commit, repo)
 	b.Status = "succeeded"
 	if res.Digest == "" {
@@ -151,6 +152,7 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	d := store.Deployment{ID: newID("dep"), EnvID: in.EnvID, Digest: in.Digest, NodeID: nodeID, Status: "running", CreatedAt: time.Now().UTC()}
 	s.Store.Deploys[d.ID] = d
 	s.Store.Audit("deploy.start " + d.ID + " digest=" + shortDigest(in.Digest))
+	store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
 	name := "atlas-cand-" + d.ID[len(d.ID)-8:]
 	port := fmt.Sprintf("%d", 18000+len(s.Store.Deploys)%1000)
 	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(s.Cfg.ReadyTimeout)*time.Second)
@@ -175,12 +177,14 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		s.Store.Deploys[d.ID] = d
 		s.Store.Releases[in.EnvID] = store.Release{EnvID: in.EnvID, Digest: in.Digest}
 		s.Store.Audit("deploy.succeeded " + d.ID + " active=" + shortDigest(in.Digest))
+	store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
 		writeJSON(w, 201, d, c)
 		return
 	}
 	d.Status, d.Failure = "failed", "readiness probe failed — old release kept"
 	s.Store.Deploys[d.ID] = d
 	s.Store.Audit("deploy.failed " + d.ID)
+	store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
 	release(s, nodeID, needCPU, needRAM)
 	deploy.StopCandidate(name)
 	writeJSON(w, 200, d, c)
@@ -246,6 +250,7 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 	s.Store.Deploys[nd.ID] = nd
 	s.Store.Releases[d.EnvID] = store.Release{EnvID: d.EnvID, Digest: prev}
 	s.Store.Audit("deploy.rollback " + d.EnvID + " -> " + shortDigest(prev))
+	store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
 	writeJSON(w, 201, nd, c)
 }
 
@@ -273,6 +278,7 @@ func (s *Server) handleCreateService(w http.ResponseWriter, r *http.Request) {
 	sv := store.Service{ID: newID("svc"), EnvID: in.EnvID, Template: in.Template, Status: "provisioned", Backend: "recorded", CreatedAt: time.Now().UTC()}
 	s.Store.Services[sv.ID] = sv
 	s.Store.Audit("service.provision " + sv.ID + " template=" + in.Template)
+	store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
 	writeJSON(w, 201, map[string]any{"id": sv.ID, "template": sv.Template, "status": sv.Status, "secret_ref": "secret stored (value never returned)"}, c)
 }
 
@@ -310,6 +316,7 @@ func (s *Server) handleBackup(w http.ResponseWriter, r *http.Request) {
 	b := store.Backup{ID: newID("bak"), EnvID: in.EnvID, Path: outPath, Checksum: sum, CreatedAt: time.Now().UTC()}
 	s.Store.Backups[b.ID] = b
 	s.Store.Audit("backup.create " + b.ID)
+	store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
 	writeJSON(w, 201, b, c)
 }
 
@@ -350,6 +357,7 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Store.Audit("backup.restore " + b.ID + " -> separate target verified")
+	store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
 	writeJSON(w, 200, map[string]any{"backup_id": b.ID, "restored_to": in.TargetDir, "verified": true}, c)
 }
 

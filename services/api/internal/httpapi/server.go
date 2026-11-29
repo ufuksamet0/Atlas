@@ -126,6 +126,19 @@ func isPublic(p, m string) bool {
 
 func (s *Server) Routes() http.Handler {
 	r := chi.NewRouter()
+	// CORS for local demo UI (prod must restrict origins).
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-API-Key, Authorization, X-Request-ID")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+			if r.Method == "OPTIONS" {
+				w.WriteHeader(204)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
 	r.Get("/healthz", func(w http.ResponseWriter, rq *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}, cid(rq)) })
 	r.Get("/readyz", func(w http.ResponseWriter, rq *http.Request) { writeJSON(w, 200, map[string]any{"ready": true, "db": s.Cfg.DatabaseURL != ""}, cid(rq)) })
 	r.Get("/metrics", s.handleMetrics)
