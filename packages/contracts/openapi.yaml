@@ -27,3 +27,6 @@ paths:
   /domains/{id}/verify: {post: {responses: {'200': {}, '422': {}}}}
   /restores: {post: {responses: {'200': {}, '422': {}}}}
   /operations: {get: {responses: {'200': {}}}}
+  /metrics/prom: {get: {responses: {'200': {description: prometheus text}}}}
+  /routes/export: {get: {responses: {'200': {description: traefik file}}}}
+  /nodes/{id}/claim: {post: {responses: {'200': {description: node + client cert}}}}

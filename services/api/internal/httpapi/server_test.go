@@ -69,9 +69,17 @@ func TestE2E(t *testing.T) {
 	if cl.Code != 200 {
 		t.Fatalf("claim %d %s", cl.Code, cl.Body.String())
 	}
-	hb := post("/nodes/"+en.Node.ID+"/heartbeat", "", `{"cpu_mcores":4000,"ram_mb":8192,"disk_gb":100}`)
-	if hb.Code != 200 {
-		t.Fatalf("heartbeat %d", hb.Code)
+	// heartbeat requires node credential: enroll token works, anonymous fails
+	hb0 := post("/nodes/"+en.Node.ID+"/heartbeat", "", `{"cpu_mcores":1,"ram_mb":1,"disk_gb":1}`)
+	if hb0.Code != 401 {
+		t.Fatalf("anon heartbeat should be 401, got %d", hb0.Code)
+	}
+	hbr := httptest.NewRequest("POST", "/nodes/"+en.Node.ID+"/heartbeat", bytes.NewReader([]byte(`{"cpu_mcores":4000,"ram_mb":8192,"disk_gb":100}`)))
+	hbr.Header.Set("Authorization", "Bearer "+en.EnrollmentToken)
+	hrr := httptest.NewRecorder()
+	s.Routes().ServeHTTP(hrr, hbr)
+	if hrr.Code != 200 {
+		t.Fatalf("heartbeat with token %d %s", hrr.Code, hrr.Body.String())
 	}
 	// project + env + secret (value never returned)
 	pr := post("/projects", H, `{"name":"p"}`)
@@ -137,8 +145,12 @@ func TestE2E(t *testing.T) {
 	if rv.Code != 204 {
 		t.Fatalf("revoke %d", rv.Code)
 	}
-	if hb2 := post("/nodes/"+en.Node.ID+"/heartbeat", "", `{}`); hb2.Code != 404 {
-		t.Fatalf("revoked heartbeat should 404, got %d", hb2.Code)
+	rvk := httptest.NewRequest("POST", "/nodes/"+en.Node.ID+"/heartbeat", bytes.NewReader([]byte(`{}`)))
+	rvk.Header.Set("Authorization", "Bearer "+en.EnrollmentToken)
+	rvr := httptest.NewRecorder()
+	s.Routes().ServeHTTP(rvr, rvk)
+	if rvr.Code != 404 {
+		t.Fatalf("revoked heartbeat should 404, got %d", rvr.Code)
 	}
 }
 
@@ -169,4 +181,56 @@ func TestProblemEnvelope(t *testing.T) {
 	if rec.Header().Get("X-Request-ID") == "" {
 		t.Fatal("no correlation id")
 	}
+}
+
+func TestRolesMatrix(t *testing.T) {
+	s := newTest()
+	post := func(path, key, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", path, bytes.NewReader([]byte(body)))
+		if key != "" {
+			r.Header.Set("X-API-Key", key)
+		}
+		r.Header.Set("Content-Type", "application/json")
+		rr := httptest.NewRecorder()
+		s.Routes().ServeHTTP(rr, r)
+		return rr
+	}
+	mk := func(role, by string) string {
+		rr := post("/keys", by, `{"name":"t","role":"`+role+`"}`)
+		if rr.Code != 201 {
+			t.Fatalf("mk %s: %d %s", role, rr.Code, rr.Body.String())
+		}
+		var kr struct {
+			APIKey string `json:"api_key"`
+		}
+		_ = json.NewDecoder(rr.Body).Decode(&kr)
+		return kr.APIKey
+	}
+	owner := mk("owner", "")
+	member := mk("member", owner)
+	viewer := mk("viewer", owner)
+	admin := mk("admin", owner)
+	if c := post("/builds", member, `{"project_id":"x","commit":"y","repo_dir":"/tmp"}`).Code; c != 403 {
+		t.Fatalf("member build should be 403, got %d", c)
+	}
+	r := httptest.NewRequest("GET", "/nodes", nil)
+	r.Header.Set("X-API-Key", viewer)
+	rr := httptest.NewRecorder()
+	s.Routes().ServeHTTP(rr, r)
+	if rr.Code != 200 {
+		t.Fatalf("viewer read should be 200, got %d", rr.Code)
+	}
+	if c := post("/projects", admin, `{"name":"a"}`).Code; c != 201 {
+		t.Fatalf("admin project should be 201, got %d", c)
+	}
+	if c := post("/projects", "", `{"name":"a"}`).Code; c != 401 {
+		t.Fatalf("anon mutate should be 401, got %d", c)
+	}
+	pr := httptest.NewRequest("GET", "/metrics/prom", nil)
+	prr := httptest.NewRecorder()
+	s.Routes().ServeHTTP(prr, pr)
+	if prr.Code != 200 || !strings.Contains(prr.Body.String(), "atlas_nodes_total") {
+		t.Fatalf("prom exposition bad: %d", prr.Code)
+	}
+	_ = owner
 }

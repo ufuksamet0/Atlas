@@ -92,8 +92,9 @@ type Deployment struct {
 }
 
 type Release struct {
-	EnvID  string `json:"env_id"`
-	Digest string `json:"digest"`
+	EnvID    string `json:"env_id"`
+	Digest   string `json:"digest"`
+	Endpoint string `json:"endpoint"`
 }
 
 type Domain struct {

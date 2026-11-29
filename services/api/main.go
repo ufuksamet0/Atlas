@@ -21,7 +21,18 @@ func main() {
 	}
 	s := httpapi.NewServer(cfg)
 	s.Store = ms
-	log.Printf("atlas listening on %s (anon=%v db=%v)", cfg.Addr, cfg.AllowAnon, cfg.DatabaseURL != "")
+	s.EnsurePKI()
+	if cfg.TLSAddr != "" {
+		go func() {
+			srv := &http.Server{Addr: cfg.TLSAddr, Handler: s.Routes(), TLSConfig: s.TLSConfig()}
+			log.Printf("atlas mTLS agent plane on %s", cfg.TLSAddr)
+			// cert/key empty: Certificates come from TLSConfig.
+			if err := srv.ListenAndServeTLS("", ""); err != nil {
+				log.Printf("tls listener: %v", err)
+			}
+		}()
+	}
+	log.Printf("atlas listening on %s (anon=%v db=%v tls=%v)", cfg.Addr, cfg.AllowAnon, cfg.DatabaseURL != "", cfg.TLSAddr != "")
 	if err := http.ListenAndServe(cfg.Addr, s.Routes()); err != nil {
 		log.Fatal(err)
 	}

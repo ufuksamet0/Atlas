@@ -2,7 +2,11 @@ package httpapi
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -71,7 +75,8 @@ func (s *Server) handleVerifyDomain(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCreateRoute(w http.ResponseWriter, r *http.Request) {
 	c := cid(r)
 	var in struct {
-		DomainID, EnvID string
+		DomainID string `json:"domain_id,omitempty"`
+		EnvID string `json:"env_id,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.DomainID == "" || in.EnvID == "" {
 		writeProblem(w, c, 400, "Bad Request", "domain_id + env_id required")
@@ -104,4 +109,44 @@ func (s *Server) handleListRoutes(w http.ResponseWriter, r *http.Request) {
 		out = append(out, x)
 	}
 	writeJSON(w, 200, map[string]any{"data": out}, c)
+}
+
+func (s *Server) handleExportRoutes(w http.ResponseWriter, r *http.Request) {
+	c := cid(r)
+	path := s.exportRoutes()
+	writeJSON(w, 200, map[string]any{"file": path}, c)
+}
+
+// exportRoutes writes a Traefik file-provider document mapping verified domains
+// to the active release endpoint of their env. Consumed by Traefik when present;
+// the control plane itself does not require Traefik to function.
+func (s *Server) exportRoutes() string {
+	dir := filepath.Join(s.Cfg.WorkRoot, "traefik")
+	_ = os.MkdirAll(dir, 0o755)
+	var b strings.Builder
+	b.WriteString("http:\n  routers:\n")
+	for _, rt := range s.Store.Routes {
+		d, ok := s.Store.Domains[rt.DomainID]
+		if !ok || !d.Verified {
+			continue
+		}
+		rel := s.Store.Releases[rt.EnvID]
+		if rel.Endpoint == "" {
+			continue
+		}
+		fmt.Fprintf(&b, "    r-%s:\n      rule: \"Host(`%s`)\"\n      service: svc-%s\n", rt.ID, d.Name, rt.EnvID)
+	}
+	b.WriteString("  services:\n")
+	seen := map[string]bool{}
+	for _, rt := range s.Store.Routes {
+		rel := s.Store.Releases[rt.EnvID]
+		if rel.Endpoint == "" || seen[rt.EnvID] {
+			continue
+		}
+		seen[rt.EnvID] = true
+		fmt.Fprintf(&b, "    svc-%s:\n      loadBalancer:\n        servers:\n          - url: \"%s\"\n", rt.EnvID, rel.Endpoint)
+	}
+	path := filepath.Join(dir, "routes.yml")
+	_ = os.WriteFile(path, []byte(b.String()), 0o644)
+	return path
 }

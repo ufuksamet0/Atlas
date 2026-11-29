@@ -109,7 +109,7 @@ func SyncToPostgres(m *Memory, databaseURL string) error {
 		}
 	}
 	for _, r := range rels {
-		if _, err := pool.Exec(ctx, `INSERT INTO releases(env_id,digest) VALUES($1,$2) ON CONFLICT (env_id) DO UPDATE SET digest=$2`, r.EnvID, r.Digest); err != nil {
+		if _, err := pool.Exec(ctx, `INSERT INTO releases(env_id,digest,endpoint) VALUES($1,$2,$3) ON CONFLICT (env_id) DO UPDATE SET digest=$2,endpoint=$3`, r.EnvID, r.Digest, r.Endpoint); err != nil {
 			log.Printf("sync rel: %v", err)
 		}
 	}
@@ -260,10 +260,10 @@ func LoadFromPostgres(m *Memory, databaseURL string) error {
 			m.Deploys[loaded[i].ID] = loaded[i]
 		}
 	}
-	if rows, err := pool.Query(ctx, `SELECT env_id,digest FROM releases`); err == nil {
+	if rows, err := pool.Query(ctx, `SELECT env_id,digest,endpoint FROM releases`); err == nil {
 		for rows.Next() {
 			var x Release
-			if err := rows.Scan(&x.EnvID, &x.Digest); err == nil {
+			if err := rows.Scan(&x.EnvID, &x.Digest, &x.Endpoint); err == nil {
 				m.Releases[x.EnvID] = x
 			}
 		}

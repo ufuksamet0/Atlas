@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
@@ -12,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"atlas/api/internal/auth"
 	"atlas/api/internal/config"
+	"atlas/api/internal/pki"
 	"atlas/api/internal/store"
 )
 
@@ -25,6 +28,82 @@ type Server struct {
 func NewServer(cfg config.Config) *Server {
 	os.MkdirAll(cfg.WorkRoot, 0o755)
 	return &Server{Cfg: cfg, Store: store.NewMemory(), Locks: map[string]*sync.Mutex{}}
+}
+
+var (
+	serverCA   []byte
+	serverCAK  []byte
+	serverCert tls.Certificate
+)
+
+func ensurePKI(workRoot string) {
+	if workRoot == "" {
+		workRoot, _ = os.MkdirTemp("", "atlas-pki")
+	}
+	ca, kk, err := pki.EnsureCA(workRoot)
+	if err != nil {
+		return
+	}
+	serverCA, serverCAK = ca, kk
+	sc, err := pki.ServerCert(ca, kk)
+	if err != nil {
+		return
+	}
+	serverCert = sc
+}
+
+func (s *Server) issueNodeCert(nodeID string) (cert, key []byte, err error) {
+	if len(serverCA) == 0 {
+		ensurePKI(s.Cfg.WorkRoot)
+	}
+	if len(serverCA) == 0 {
+		// tests without workdir: ephemeral in-memory CA
+		ensurePKI("")
+	}
+	return pki.SignNode(serverCA, serverCAK, nodeID)
+}
+
+// EnsurePKI creates/loads the local CA + server cert (idempotent).
+func (s *Server) EnsurePKI() {
+	ensurePKI(s.Cfg.WorkRoot)
+}
+
+// TLSConfig returns the mTLS server config for the agent plane.
+func (s *Server) TLSConfig() *tls.Config { return s.tlsConfig() }
+
+func (s *Server) caPEM() string { return string(serverCA) }
+
+func (s *Server) tlsConfig() *tls.Config {
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(serverCA)
+	return &tls.Config{
+		Certificates: []tls.Certificate{serverCert},
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+		ClientCAs:    pool,
+		MinVersion:   tls.VersionTLS12,
+	}
+}
+
+// requireNodeCert gates the agent plane. With TLS on, agent endpoints are ONLY
+// reachable over mTLS with a CN-matching client certificate; the plain HTTP
+// listener rejects them (bootstrap/claim stays token-based for enrollment).
+func (s *Server) requireNodeCert(w http.ResponseWriter, r *http.Request, id string) bool {
+	if r.TLS != nil {
+		if len(r.TLS.PeerCertificates) == 0 {
+			writeProblem(w, cid(r), 401, "Unauthorized", "client certificate required")
+			return false
+		}
+		if r.TLS.PeerCertificates[0].Subject.CommonName != id {
+			writeProblem(w, cid(r), 403, "Forbidden", "certificate identity mismatch")
+			return false
+		}
+		return true
+	}
+	if s.Cfg.TLSAddr != "" {
+		writeProblem(w, cid(r), 401, "Unauthorized", "agent plane requires mTLS (use TLS port with client cert)")
+		return false
+	}
+	return true
 }
 
 func (s *Server) lockFor(env string) *sync.Mutex {
@@ -142,6 +221,7 @@ func (s *Server) Routes() http.Handler {
 	r.Get("/healthz", func(w http.ResponseWriter, rq *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}, cid(rq)) })
 	r.Get("/readyz", func(w http.ResponseWriter, rq *http.Request) { writeJSON(w, 200, map[string]any{"ready": true, "db": s.Cfg.DatabaseURL != ""}, cid(rq)) })
 	r.Get("/metrics", s.handleMetrics)
+	r.Get("/metrics/prom", s.handleProm)
 
 	r.Post("/keys", s.require(s.handleCreateKey, "manage"))
 	r.Get("/keys", s.require(s.handleListKeys, "manage"))
@@ -181,6 +261,7 @@ func (s *Server) Routes() http.Handler {
 	r.Post("/domains/{id}/verify", s.require(s.handleVerifyDomain, "manage"))
 	r.Post("/routes", s.require(s.handleCreateRoute, "manage"))
 	r.Get("/routes", s.handleListRoutes)
+	r.Get("/routes/export", s.require(s.handleExportRoutes, "manage"))
 
 	r.Post("/services", s.require(s.handleCreateService, "manage"))
 	r.Get("/services", s.handleListServices)

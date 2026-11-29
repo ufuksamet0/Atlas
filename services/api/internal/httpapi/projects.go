@@ -28,7 +28,8 @@ func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	c := cid(r)
 	var in struct {
-		Name, RepoURL string
+		Name string `json:"name,omitempty"`
+		RepoURL string `json:"repo_url,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Name == "" {
 		writeProblem(w, c, 400, "Bad Request", "name required")
@@ -101,7 +102,8 @@ func (s *Server) handleListSecrets(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCreateSecret(w http.ResponseWriter, r *http.Request) {
 	c := cid(r)
 	var in struct {
-		Name, Value string
+		Name string `json:"name,omitempty"`
+		Value string `json:"value,omitempty"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in); err != nil || in.Name == "" || in.Value == "" {
 		writeProblem(w, c, 400, "Bad Request", "name+value required")

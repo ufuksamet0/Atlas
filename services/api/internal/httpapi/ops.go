@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"hash/crc32"
 	"fmt"
 	"net/http"
 	"os"
@@ -147,39 +148,54 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, c, 422, "Unprocessable", "no eligible node with capacity")
 		return
 	}
+	_, nd := s.activate(r.Context(), in.EnvID, in.Digest, nodeID)
+	if nd == nil {
+		writeProblem(w, c, 500, "Internal", "unreachable")
+		return
+	}
+	s.Store.Deploys[nd.ID] = *nd
+	if nd.Status == "succeeded" {
+		writeJSON(w, 201, nd, c)
+	} else {
+		writeJSON(w, 200, nd, c)
+	}
+}
+
+// activate starts digest in the env slot, probes readiness, and switches the
+// active pointer only on success. The old release (container + pointer) is kept
+// on any failure. Caller must hold the per-env lock.
+func (s *Server) activate(ctx context.Context, envID, digest, nodeID string) (string, *store.Deployment) {
+	const needCPU, needRAM = int64(500), int64(512)
 	res := s.Store.Resv[nodeID]
 	s.Store.Resv[nodeID] = [2]int64{res[0] + needCPU, res[1] + needRAM}
-	d := store.Deployment{ID: newID("dep"), EnvID: in.EnvID, Digest: in.Digest, NodeID: nodeID, Status: "running", CreatedAt: time.Now().UTC()}
+	d := store.Deployment{ID: newID("dep"), EnvID: envID, Digest: digest, NodeID: nodeID, Status: "running", CreatedAt: time.Now().UTC()}
 	s.Store.Deploys[d.ID] = d
-	s.Store.Audit("deploy.start " + d.ID + " digest=" + shortDigest(in.Digest))
+	s.Store.Audit("deploy.start " + d.ID + " digest=" + shortDigest(digest))
 	store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
-	name := "atlas-cand-" + d.ID[len(d.ID)-8:]
-	port := fmt.Sprintf("%d", 18000+len(s.Store.Deploys)%1000)
-	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(s.Cfg.ReadyTimeout)*time.Second)
-	defer cancel()
-	img := s.Store.Images[in.Digest]
+	name, port := slotFor(envID)
+	img := s.Store.Images[digest]
 	ref := img.Provenance["tag"]
 	if ref == "" {
-		ref = in.Digest
+		ref = digest
 	}
-	endpoint, backend, err := deploy.StartCandidate(name, ref, port)
-	_ = backend
+	endpoint, _, err := deploy.StartCandidate(name, ref, port)
 	if err != nil {
-		d.Status, d.Failure = "failed", "candidate start: "+err.Error()
+		d.Status, d.Failure = "failed", "candidate start: " + err.Error()
 		s.Store.Deploys[d.ID] = d
 		release(s, nodeID, needCPU, needRAM)
 		deploy.StopCandidate(name)
-		writeProblem(w, c, 502, "Bad Gateway", "candidate failed to start — old release kept")
-		return
+		s.Store.Audit("deploy.failed " + d.ID)
+		store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
+		return "", &d
 	}
 	if deploy.Ready(ctx, endpoint, time.Duration(s.Cfg.ReadyTimeout)*time.Second) {
 		d.Status = "succeeded"
 		s.Store.Deploys[d.ID] = d
-		s.Store.Releases[in.EnvID] = store.Release{EnvID: in.EnvID, Digest: in.Digest}
-		s.Store.Audit("deploy.succeeded " + d.ID + " active=" + shortDigest(in.Digest))
-	store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
-		writeJSON(w, 201, d, c)
-		return
+		s.Store.Releases[envID] = store.Release{EnvID: envID, Digest: digest, Endpoint: endpoint}
+		s.Store.Audit("deploy.succeeded " + d.ID + " active=" + shortDigest(digest))
+		store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
+		s.exportRoutes()
+		return endpoint, &d
 	}
 	d.Status, d.Failure = "failed", "readiness probe failed — old release kept"
 	s.Store.Deploys[d.ID] = d
@@ -187,7 +203,13 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
 	release(s, nodeID, needCPU, needRAM)
 	deploy.StopCandidate(name)
-	writeJSON(w, 200, d, c)
+	return "", &d
+}
+
+// slotFor returns the deterministic container slot + host port for an env.
+func slotFor(envID string) (name string, port string) {
+	h := crc32.ChecksumIEEE([]byte(envID))
+	return "atlas-env-" + envID[:8], fmt.Sprintf("%d", 18000+int(h%1000))
 }
 
 func release(s *Server, node string, cpu, ram int64) {
@@ -246,12 +268,42 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, c, 409, "Conflict", "no previous release to roll back to")
 		return
 	}
-	nd := store.Deployment{ID: newID("dep"), EnvID: d.EnvID, Digest: prev, Status: "succeeded", CreatedAt: time.Now().UTC()}
-	s.Store.Deploys[nd.ID] = nd
-	s.Store.Releases[d.EnvID] = store.Release{EnvID: d.EnvID, Digest: prev}
+	nd, code := s.rollbackTo(c, d, prev)
+	if code == 201 {
+		writeJSON(w, 201, nd, c)
+		return
+	}
+	if code == 502 && nd != nil {
+		writeJSON(w, 200, nd, c)
+		return
+	}
+	if code == 409 {
+		writeProblem(w, c, 409, "Conflict", "rollback already in progress")
+		return
+	}
+	writeProblem(w, c, 422, "Unprocessable", "no eligible node for rollback")
+}
+
+// rollbackTo re-activates a previous digest with a real candidate start +
+// readiness probe (honest rollback, not just a pointer flip).
+func (s *Server) rollbackTo(c string, d store.Deployment, prev string) (*store.Deployment, int) {
+	lk := s.lockFor(d.EnvID)
+	if !lk.TryLock() {
+		return nil, 409
+	}
+	defer lk.Unlock()
+	const needCPU, needRAM = int64(500), int64(512)
+	nodeID, ok := fitNode(s, needCPU, needRAM)
+	if !ok {
+		return nil, 422
+	}
+	_, nd := s.activate(context.Background(), d.EnvID, prev, nodeID)
+	if nd == nil || nd.Status != "succeeded" {
+		return nd, 502
+	}
 	s.Store.Audit("deploy.rollback " + d.EnvID + " -> " + shortDigest(prev))
 	store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
-	writeJSON(w, 201, nd, c)
+	return nd, 201
 }
 
 // --- services ---
@@ -261,7 +313,8 @@ var allowedTemplates = map[string]bool{"postgres": true, "redis": true}
 func (s *Server) handleCreateService(w http.ResponseWriter, r *http.Request) {
 	c := cid(r)
 	var in struct {
-		EnvID, Template string
+		EnvID string `json:"env_id,omitempty"`
+		Template string `json:"template,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.EnvID == "" || in.Template == "" {
 		writeProblem(w, c, 400, "Bad Request", "env_id + template required")

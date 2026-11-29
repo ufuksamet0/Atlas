@@ -12,8 +12,10 @@ H=(-H "X-API-Key: $KEY" -H 'Content-Type: application/json')
 echo "== enroll node =="; ENR=$(curl -sf -X POST "$BASE/nodes/enroll" "${H[@]}" -d '{"name":"local-1"}'); echo "$ENR" | head -c 300; echo
 NID=$(echo "$ENR" | python3 -c "import sys,json;d=json.load(sys.stdin);print(d['node']['id'])")
 TOK=$(echo "$ENR" | python3 -c "import sys,json;print(json.load(sys.stdin)['enrollment_token'])")
-echo "== claim+heartbeat =="; curl -sf -X POST "$BASE/nodes/$NID/claim" -H 'Content-Type: application/json' -d "{\"token\":\"$TOK\"}"; echo
-curl -sf -X POST "$BASE/nodes/$NID/heartbeat" -H 'Content-Type: application/json' -d '{"cpu_mcores":4000,"ram_mb":8192,"disk_gb":100}'; echo
+echo "== claim+cert =="; CLAIM=$(curl -sf -X POST "$BASE/nodes/$NID/claim" -H 'Content-Type: application/json' -d "{\"token\":\"$TOK\"}"); echo "$CLAIM" | head -c 120; echo
+mkdir -p /tmp/atlas-mtls; echo "$CLAIM" | python3 -c "import sys,json;d=json.load(sys.stdin);open('/tmp/atlas-mtls/client.pem','w').write(d.get('client_cert',''));open('/tmp/atlas-mtls/client-key.pem','w').write(d.get('client_key',''));open('/tmp/atlas-mtls/ca.pem','w').write(d.get('ca_cert',''))"
+if [ -s /tmp/atlas-mtls/client.pem ] && [ -n "${TLS_BASE:-}" ]; then curl -sf --cacert /tmp/atlas-mtls/ca.pem --cert /tmp/atlas-mtls/client.pem --key /tmp/atlas-mtls/client-key.pem "$TLS_BASE/nodes/$NID/heartbeat" -H 'Content-Type: application/json' -d '{"cpu_mcores":4000,"ram_mb":8192,"disk_gb":100}' && echo && echo "mTLS heartbeat ok"; else echo "(mTLS plane skipped: set TLS_BASE=https://host:8443)"; fi
+if [ -z "${TLS_BASE:-}" ]; then echo "== heartbeat (token, legacy mode) =="; curl -sf -X POST "$BASE/nodes/$NID/heartbeat" -H "Authorization: Bearer $TOK" -H 'Content-Type: application/json' -d '{"cpu_mcores":4000,"ram_mb":8192,"disk_gb":100}'; echo; fi
 echo "== project+env =="; PRJ=$(curl -sf -X POST "$BASE/projects" "${H[@]}" -d '{"name":"demo"}'); PID=$(echo "$PRJ" | python3 -c "import sys,json;print(json.load(sys.stdin)['id'])")
 ENV=$(curl -sf -X POST "$BASE/projects/$PID/envs" "${H[@]}" -d '{"name":"prod"}'); EID=$(echo "$ENV" | python3 -c "import sys,json;print(json.load(sys.stdin)['id'])"); echo "env=$EID"
 echo "== build fixture v1+v2 =="; BLD=$(curl -sf -X POST "$BASE/builds" "${H[@]}" -d "{\"project_id\":\"$PID\",\"commit\":\"demo1\",\"repo_dir\":\"$ROOT/fixtures/demo-app\"}"); DIG=$(echo "$BLD" | python3 -c "import sys,json;print(json.load(sys.stdin).get('digest',''))"); echo "digest1=${DIG:0:20}..."

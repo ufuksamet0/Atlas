@@ -59,3 +59,11 @@ Go `services/api` (chi) + `services/agent` poller. Memory live store + PG write-
 - Backup: server-image pg_dump 18KB/37 entries + live metrics snapshot (BACKUP_OK).
 - Web: 4 real screenshots docs/screenshots/a-*.png (live demo data). Fixed CORS for UI (prod restrict noted) + GET /events? no — /metrics-based pages verified with live counts.
 - Remaining: Phase 4 (TLS/mTLS, Traefik/Prometheus where available), Phase 5 (a11y/perf/sec), Phase 6 (3-node bench, recording, release tag).
+
+## Phase 4 CLOSED (2026-11-29)
+- mTLS agent plane: local CA + per-node client certs (ECDSA P-256); claim issues cert (reveal-once). Enforced: valid cert 200, wrong-node 403, no-cert TLS handshake fail. Go unit (pki) + httptest mTLS E2E + live curl 200 + agent binary mTLS heartbeat 200s.
+- TLS listener :8443 alongside :8090 HTTP; server cert SAN 127.0.0.1/localhost.
+- Prometheus exposition: GET /metrics/prom (text format, verified).
+- Traefik: file-provider export verified E2E — curl Host:app-test.local via traefik:3 -> 200 "atlas demo ok". Note: colima shares $HOME not /tmp (routes file staged under ~/atlas-traefik for the test).
+- Roles matrix: PERMISSIONS.md + TestRolesMatrix (5 asserts) green.
+- Remaining honest gaps: K3s, WireGuard, S3, OIDC, full Prometheus server (scrape), pooled infra, multi-host bench.

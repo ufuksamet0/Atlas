@@ -74,3 +74,17 @@ func Open(key string, sealed []byte) (string, error) {
 	plain, err := g.Open(nil, sealed[:g.NonceSize()], sealed[g.NonceSize():], nil)
 	return string(plain), err
 }
+
+func ValidateEnroll(s *store.Memory, raw string) (store.NodeCert, error) {
+	raw = strings.TrimPrefix(raw, "Bearer ")
+	h := HashOf(raw)
+	for _, e := range s.Certs {
+		if e.TokenHash == h {
+			if e.Revoked {
+				return store.NodeCert{}, errors.New("revoked")
+			}
+			return e, nil
+		}
+	}
+	return store.NodeCert{}, errors.New("invalid")
+}

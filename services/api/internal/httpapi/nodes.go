@@ -4,7 +4,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -25,7 +27,8 @@ func randHex(n int) string {
 func (s *Server) handleCreateKey(w http.ResponseWriter, r *http.Request) {
 	c := cid(r)
 	var in struct {
-		Name, Role string
+		Name string `json:"name,omitempty"`
+		Role string `json:"role,omitempty"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&in)
 	if in.Name == "" {
@@ -164,9 +167,14 @@ func (s *Server) handleClaim(w http.ResponseWriter, r *http.Request) {
 	}
 	n.Status = "active"
 	s.Store.Nodes[id] = n
-	s.Store.Audit("node.claim " + id)
+	certPEM, keyPEM, err := s.issueNodeCert(id)
+	if err != nil {
+		writeProblem(w, c, 500, "Internal", "cert issue")
+		return
+	}
+	s.Store.Audit("node.claim " + id + " (client cert issued, reveal once)")
 	store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
-	writeJSON(w, 200, map[string]any{"node_id": id, "status": "active", "note": "mTLS handshake queued — token identity active"}, c)
+	writeJSON(w, 200, map[string]any{"node_id": id, "status": "active", "client_cert": string(certPEM), "client_key": string(keyPEM), "ca_cert": s.caPEM()}, c)
 }
 
 func (s *Server) handleRotate(w http.ResponseWriter, r *http.Request) {
@@ -189,9 +197,37 @@ func (s *Server) handleRotate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 201, map[string]any{"enrollment_token": raw, "expires_at": time.Now().UTC().Add(time.Hour)}, c)
 }
 
+// authedNode: mTLS cert (CN==id) whenever a verified peer cert is presented;
+// otherwise node-scoped enrollment token or any valid API key.
+func (s *Server) authedNode(r *http.Request, id string) bool {
+	if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
+		return r.TLS.PeerCertificates[0].Subject.CommonName == id
+	}
+	raw := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if raw == "" {
+		raw = r.Header.Get("X-Enroll-Token")
+	}
+	if raw != "" {
+		if e, err := auth.ValidateEnroll(s.Store, raw); err == nil && e.NodeID == id && !e.Revoked && time.Now().Before(e.ExpiresAt) {
+			return true
+		}
+	}
+	if _, err := s.key(r); err == nil {
+		return true
+	}
+	return false
+}
+
 func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	c := cid(r)
 	id := chi.URLParam(r, "id")
+	if !s.requireNodeCert(w, r, id) {
+		return
+	}
+	if !s.authedNode(r, id) {
+		writeProblem(w, c, 401, "Unauthorized", "node credential required")
+		return
+	}
 	n, ok := s.Store.Nodes[id]
 	if !ok || n.Status == "revoked" {
 		writeProblem(w, c, 404, "Not Found", "node revoked or missing")
@@ -248,6 +284,13 @@ func (s *Server) handleRevokeNode(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleNodeWork(w http.ResponseWriter, r *http.Request) {
 	c := cid(r)
 	id := chi.URLParam(r, "id")
+	if !s.requireNodeCert(w, r, id) {
+		return
+	}
+	if !s.authedNode(r, id) {
+		writeProblem(w, c, 401, "Unauthorized", "node credential required")
+		return
+	}
 	for _, d := range s.Store.Deploys {
 		if d.NodeID == id && d.Status == "assigned" {
 			writeJSON(w, 200, map[string]any{"deployment": d}, c)
@@ -259,7 +302,14 @@ func (s *Server) handleNodeWork(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleNodeReport(w http.ResponseWriter, r *http.Request) {
 	c := cid(r)
+	if !s.requireNodeCert(w, r, chi.URLParam(r, "id")) {
+		return
+	}
 	id := chi.URLParam(r, "id")
+	if !s.authedNode(r, id) {
+		writeProblem(w, c, 401, "Unauthorized", "node credential required")
+		return
+	}
 	var in struct {
 		DeployID string `json:"deployment_id"`
 		Status   string `json:"status"`
@@ -300,5 +350,21 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	c := cid(r)
-	writeJSON(w, 200, map[string]any{"nodes": len(s.Store.Nodes), "builds": len(s.Store.Builds), "deployments": len(s.Store.Deploys)}, c)
+	writeJSON(w, 200, map[string]any{"nodes": len(s.Store.Nodes), "builds": len(s.Store.Builds), "deployments": len(s.Store.Deploys), "releases": len(s.Store.Releases), "services": len(s.Store.Services), "backups": len(s.Store.Backups)}, c)
+}
+
+func (s *Server) handleProm(w http.ResponseWriter, r *http.Request) {
+	c := cid(r)
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+	w.Header().Set("X-Request-ID", c)
+	fmt.Fprintf(w, "# HELP atlas_nodes_total Registered nodes\n# TYPE atlas_nodes_total gauge\natlas_nodes_total %d\n", len(s.Store.Nodes))
+	fmt.Fprintf(w, "# HELP atlas_builds_total Builds created\n# TYPE atlas_builds_total counter\natlas_builds_total %d\n", len(s.Store.Builds))
+	fmt.Fprintf(w, "# HELP atlas_deployments_total Deployments created\n# TYPE atlas_deployments_total counter\natlas_deployments_total %d\n", len(s.Store.Deploys))
+	rel := 0
+	for _, e := range s.Store.Envs {
+		if s.Store.Releases[e.ID].Digest != "" {
+			rel++
+		}
+	}
+	fmt.Fprintf(w, "# HELP atlas_envs_with_release Envs with active release\n# TYPE atlas_envs_with_release gauge\natlas_envs_with_release %d\n", rel)
 }
