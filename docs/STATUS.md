@@ -74,3 +74,9 @@ Await owner sign-off on 04-Atlas, then start 05-Cortex.
 ## AI + Motion pass (2026-12-01)
 - AI provider: CV/AIprovider.md via scripts/ai_env.sh (AI_BASE_URL/AI_API_KEY/AI_MODEL, secret never in code). Live provider: Muse Spark 1.2 Contributor at https://api.meta.ai/v1; stub fallback labeled.
 - MotionUI: 120-200ms ease-out utilities + prefers-reduced-motion support (web _product/product.css or native Motion.swift for 09-Aura).
+
+## Full-pass (2026-12-01) — backend/UI/bench, stub-safe
+- Assist stub test `TestOpsAssistUnavailable` PASS (unreachable base -> fast 503, no mutation). Validation test already green.
+- Bench harness bug fixed (`api("GET",url,None,key)` in bench.py; header was silently dropped).
+- Bench: `docs/evidence/bench-atlas-2026-12-01.json` N=30 p50 2.83ms p95 6.55ms, 92 requests, 6 rate-limit retries (API path only; deploy latency in Phase 2/6 E2E).
+- MotionUI `at-*` + web build ok. Live ops-assist recorded blocked-pending-key.

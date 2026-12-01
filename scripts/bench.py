@@ -43,8 +43,8 @@ ts = []
 for i in range(N):
     before = len(CALL_MS)
     api("POST", "/projects", {"name": f"p{i}"}, key)
-    api("GET", "/nodes", key)
-    api("GET", "/metrics", key)
+    api("GET", "/nodes", None, key)
+    api("GET", "/metrics", None, key)
     # Per-iteration latency is the sum of the three request times; 429 backoff
     # sleeps are excluded and counted separately.
     ts.append(round(sum(CALL_MS[before:]), 2))

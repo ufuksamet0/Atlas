@@ -1,0 +1,11 @@
+{
+  "n": 30,
+  "rate_limited_retries": 6,
+  "requests_measured": 92,
+  "min_ms": 1.05,
+  "p50_ms": 2.83,
+  "p95_ms": 6.55,
+  "p99_ms": 6.59,
+  "max_ms": 6.59,
+  "note": "API path only (no docker); container deploy latency measured separately in Phase 2/6 E2E"
+}

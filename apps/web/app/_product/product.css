@@ -1,0 +1,16 @@
+.product-access {margin:0 0 24px;padding:14px 18px;border:1px solid #b8c5d6;border-left:3px solid #446288;border-radius:8px;background:#f5f8fc;color:#18283c;font:14px/1.5 system-ui,sans-serif}
+.product-access summary{cursor:pointer;font-weight:650}.product-access p{margin:10px 0}.product-access form{display:flex;align-items:end;flex-wrap:wrap;gap:10px}.product-access label{display:grid;gap:4px;flex:1;min-width:min(100%,240px)}
+.product-access input{min-height:40px;padding:8px 10px;width:100%;border:1px solid #9caec4;border-radius:5px;font:inherit}.product-access button,.product-form button{min-height:40px;padding:8px 14px;border:1px solid #446288;border-radius:5px;background:#fff;color:#243c59;font:inherit;cursor:pointer}.product-access button:disabled,.product-form button:disabled{opacity:.5;cursor:wait}
+.product-form{display:grid;gap:14px;max-width:720px;margin:20px 0;padding:20px;border:1px solid #b8c5d6;border-radius:8px;background:#fff}.product-form label{display:grid;gap:6px;font-size:14px}.product-form input,.product-form textarea,.product-form select{font:inherit;min-height:40px;border:1px solid #9caec4;border-radius:5px;padding:8px;width:100%}.product-form textarea{min-height:100px}.product-form .actions{display:flex;gap:10px;flex-wrap:wrap}.product-result{white-space:pre-wrap;overflow-wrap:anywhere;max-width:100%}
+:focus-visible{outline:3px solid #207a9e;outline-offset:3px}button,input,select,textarea{max-width:100%}table{display:block;max-width:100%;overflow-x:auto}pre{max-width:100%;overflow:auto}nav{flex-wrap:wrap}canvas{max-width:100%;height:auto}main{min-width:0}
+@media(max-width:760px){.shell{grid-template-columns:1fr!important}.side{border-right:0!important;border-bottom:1px solid #d4dce6}.nav{flex-direction:row!important;flex-wrap:wrap}.main{padding:18px!important;width:100%}.product-form{padding:14px}.product-access{padding:12px}h1{overflow-wrap:anywhere}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
+
+/* MotionUI utilities (04-Atlas): 120-200ms, respects reduced-motion (see rule above) */
+@keyframes at-fade-up{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+@keyframes at-shimmer{0%{background-position:-400px 0}100%{background-position:400px 0}}
+@keyframes at-pulse{0%,100%{opacity:.35}50%{opacity:1}}
+.at-fade-up{animation:at-fade-up .18s ease-out}
+.at-skeleton{background:linear-gradient(90deg,#e8eef5 25%,#f5f8fc 50%,#e8eef5 75%);background-size:800px 100%;animation:at-shimmer 1.2s linear infinite;border-radius:6px;min-height:18px}
+.at-progress{transition:width .18s ease-out}
+.at-toast{animation:at-fade-up .2s ease-out}
