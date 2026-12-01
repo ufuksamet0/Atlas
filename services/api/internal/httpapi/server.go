@@ -9,21 +9,21 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"time"
 	"sync"
+	"time"
 
-	"github.com/go-chi/chi/v5"
 	"atlas/api/internal/auth"
 	"atlas/api/internal/config"
 	"atlas/api/internal/pki"
 	"atlas/api/internal/store"
+	"github.com/go-chi/chi/v5"
 )
 
 type Server struct {
-	Cfg    config.Config
-	Store  *store.Memory
-	Locks  map[string]*sync.Mutex
-	Mu     sync.Mutex
+	Cfg      config.Config
+	Store    *store.Memory
+	Locks    map[string]*sync.Mutex
+	Mu       sync.Mutex
 	rlMu     sync.Mutex
 	rlBk     map[string]*rlBucket
 	portBase map[string]int
@@ -265,6 +265,15 @@ func isPublic(p, m string) bool {
 func (s *Server) Routes() http.Handler {
 	r := chi.NewRouter()
 	r.Use(s.guardrails)
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if s.Cfg.AllowAnon || r.Method == "OPTIONS" || r.URL.Path == "/healthz" || r.URL.Path == "/readyz" || (r.URL.Path == "/keys" && r.Method == "POST") || r.URL.Path == "/webhooks/git" || (strings.HasPrefix(r.URL.Path, "/nodes/") && (strings.HasSuffix(r.URL.Path, "/claim") || strings.HasSuffix(r.URL.Path, "/heartbeat") || strings.HasSuffix(r.URL.Path, "/work") || strings.HasSuffix(r.URL.Path, "/report"))) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			s.require(next.ServeHTTP)(w, r)
+		})
+	})
 	// CORS for local demo UI (prod must restrict origins).
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -278,8 +287,12 @@ func (s *Server) Routes() http.Handler {
 			next.ServeHTTP(w, r)
 		})
 	})
-	r.Get("/healthz", func(w http.ResponseWriter, rq *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}, cid(rq)) })
-	r.Get("/readyz", func(w http.ResponseWriter, rq *http.Request) { writeJSON(w, 200, map[string]any{"ready": true, "db": s.Cfg.DatabaseURL != ""}, cid(rq)) })
+	r.Get("/healthz", func(w http.ResponseWriter, rq *http.Request) {
+		writeJSON(w, 200, map[string]string{"status": "ok"}, cid(rq))
+	})
+	r.Get("/readyz", func(w http.ResponseWriter, rq *http.Request) {
+		writeJSON(w, 200, map[string]any{"ready": true, "db": s.Cfg.DatabaseURL != ""}, cid(rq))
+	})
 	r.Get("/metrics", s.handleMetrics)
 	r.Get("/metrics/prom", s.handleProm)
 
@@ -332,5 +345,6 @@ func (s *Server) Routes() http.Handler {
 	r.Post("/restores", s.require(s.handleRestore, "manage"))
 
 	r.Get("/operations", s.require(s.handleOps, "manage"))
+	r.Post("/ops/assist", s.require(s.handleOpsAssist, "manage"))
 	return r
 }
