@@ -3,21 +3,21 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
-	"hash/crc32"
 	"fmt"
+	"hash/crc32"
 	"net/http"
-	"strings"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	"atlas/api/internal/backup"
 	"atlas/api/internal/build"
 	"atlas/api/internal/deploy"
 	"atlas/api/internal/store"
+	"github.com/go-chi/chi/v5"
 )
 
 // --- builds ---
@@ -100,8 +100,8 @@ func (s *Server) handleBuildLogs(w http.ResponseWriter, r *http.Request) {
 
 func fitNode(s *Server, needCPU int64, needRAM int64) (string, bool) {
 	type cand struct {
-		id    string
-		free  int64
+		id   string
+		free int64
 	}
 	var best string
 	var bestFree int64 = -1
@@ -190,7 +190,7 @@ func (s *Server) activate(ctx context.Context, envID, digest, nodeID string) (st
 	}
 	endpoint, _, err := deploy.StartCandidate(name, ref, port)
 	if err != nil {
-		d.Status, d.Failure = "failed", "candidate start: " + err.Error()
+		d.Status, d.Failure = "failed", "candidate start: "+err.Error()
 		s.Store.Deploys[d.ID] = d
 		release(s, nodeID, needCPU, needRAM)
 		deploy.StopCandidate(name)
@@ -201,7 +201,23 @@ func (s *Server) activate(ctx context.Context, envID, digest, nodeID string) (st
 	if deploy.Ready(ctx, endpoint, time.Duration(s.Cfg.ReadyTimeout)*time.Second) {
 		d.Status = "succeeded"
 		s.Store.Deploys[d.ID] = d
+		previous, hadPrevious := s.Store.Releases[envID]
 		s.Store.Releases[envID] = store.Release{EnvID: envID, Digest: digest, Endpoint: endpoint}
+		_, exportErr := s.exportRoutes()
+		if exportErr != nil || !s.confirmProxy(ctx, envID, endpoint) {
+			if hadPrevious {
+				s.Store.Releases[envID] = previous
+			} else {
+				delete(s.Store.Releases, envID)
+			}
+			_, _ = s.exportRoutes()
+			d.Status, d.Failure = "failed", "proxy configuration was not confirmed; old release kept"
+			s.Store.Deploys[d.ID] = d
+			release(s, nodeID, needCPU, needRAM)
+			deploy.StopCandidate(name)
+			s.Store.Audit("deploy.failed " + d.ID)
+			return "", &d
+		}
 		// Only now retire the previous container: the new one already serves traffic.
 		if prevEndpoint != "" && prevEndpoint != endpoint {
 			deploy.StopCandidate(names[1-slot])
@@ -210,7 +226,6 @@ func (s *Server) activate(ctx context.Context, envID, digest, nodeID string) (st
 		s.retirePrevious(envID, d.ID)
 		s.Store.Audit("deploy.succeeded " + d.ID + " active=" + shortDigest(digest))
 		store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
-		s.exportRoutes()
 		return endpoint, &d
 	}
 	d.Status, d.Failure = "failed", "readiness probe failed — old release kept"
@@ -445,7 +460,7 @@ var allowedTemplates = map[string]bool{"postgres": true, "redis": true}
 func (s *Server) handleCreateService(w http.ResponseWriter, r *http.Request) {
 	c := cid(r)
 	var in struct {
-		EnvID string `json:"env_id,omitempty"`
+		EnvID    string `json:"env_id,omitempty"`
 		Template string `json:"template,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.EnvID == "" || in.Template == "" {

@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	"atlas/api/internal/netops"
 	"atlas/api/internal/store"
+	"github.com/go-chi/chi/v5"
 )
 
 func (s *Server) handleCreateDomain(w http.ResponseWriter, r *http.Request) {
@@ -64,7 +64,7 @@ func (s *Server) handleVerifyDomain(w http.ResponseWriter, r *http.Request) {
 			d.Verified, d.Method = true, "dns"
 			s.Store.Domains[id] = d
 			s.Store.Audit("domain.verified.dns " + id)
-	store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
+			store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
 			writeJSON(w, 200, map[string]any{"id": id, "verified": true, "method": "dns"}, c)
 			return
 		}
@@ -83,7 +83,7 @@ func (s *Server) handleCreateRoute(w http.ResponseWriter, r *http.Request) {
 	c := cid(r)
 	var in struct {
 		DomainID string `json:"domain_id,omitempty"`
-		EnvID string `json:"env_id,omitempty"`
+		EnvID    string `json:"env_id,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.DomainID == "" || in.EnvID == "" {
 		writeProblem(w, c, 400, "Bad Request", "domain_id + env_id required")
@@ -130,16 +130,22 @@ func (s *Server) handleListRoutes(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleExportRoutes(w http.ResponseWriter, r *http.Request) {
 	c := cid(r)
-	path := s.exportRoutes()
+	path, err := s.exportRoutes()
+	if err != nil {
+		writeProblem(w, c, 503, "Route Export Failed", "Could not commit proxy configuration")
+		return
+	}
 	writeJSON(w, 200, map[string]any{"file": path}, c)
 }
 
 // exportRoutes writes a Traefik file-provider document mapping verified domains
 // to the active release endpoint of their env. Consumed by Traefik when present;
 // the control plane itself does not require Traefik to function.
-func (s *Server) exportRoutes() string {
+func (s *Server) exportRoutes() (string, error) {
 	dir := filepath.Join(s.Cfg.WorkRoot, "traefik")
-	_ = os.MkdirAll(dir, 0o755)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
 	var b strings.Builder
 	b.WriteString("http:\n  routers:\n")
 	for _, rt := range s.Store.Routes {
@@ -164,6 +170,24 @@ func (s *Server) exportRoutes() string {
 		fmt.Fprintf(&b, "    svc-%s:\n      loadBalancer:\n        servers:\n          - url: \"%s\"\n", rt.EnvID, rel.Endpoint)
 	}
 	path := filepath.Join(dir, "routes.yml")
-	_ = os.WriteFile(path, []byte(b.String()), 0o644)
-	return path
+	file, err := os.CreateTemp(dir, "routes-*.tmp")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(file.Name())
+	if _, err = file.WriteString(b.String()); err != nil {
+		file.Close()
+		return "", err
+	}
+	if err = file.Sync(); err != nil {
+		file.Close()
+		return "", err
+	}
+	if err = file.Close(); err != nil {
+		return "", err
+	}
+	if err = os.Rename(file.Name(), path); err != nil {
+		return "", err
+	}
+	return path, nil
 }

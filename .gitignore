@@ -4,3 +4,12 @@ dist/
 .env
 *.log
 .DS_Store
+
+.env
+.env.*
+!.env.example
+.data/
+.build/
+
+# compiled binaries
+services/agent/agent

@@ -1,4 +1,6 @@
 "use client";
+import { useAccessKey } from "../_product/useAccessKey";
+import { apiFetch } from "../_product/client";
 
 import { useCallback, useEffect, useState } from "react";
 import { API_BASE, shortDigest, when, type Deployment } from "../../lib/api";
@@ -7,7 +9,7 @@ import { Badge, Empty, ErrorPanel } from "../components/ui";
 const KEY_STORE = "atlas.apiKey";
 
 export default function DeploymentsPage() {
-  const [key, setKey] = useState("");
+  const [key, setKey] = useAccessKey();
   const [rows, setRows] = useState<Deployment[] | null>(null);
   const [error, setError] = useState<{ status: number; detail: string } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -21,7 +23,7 @@ export default function DeploymentsPage() {
   const load = useCallback(async (k: string) => {
     if (!k) return;
     setError(null);
-    const res = await fetch(`${API_BASE}/deployments?limit=50`, { headers: { "X-API-Key": k }, cache: "no-store" });
+    const res = await apiFetch(`${API_BASE}/deployments?limit=50`, { headers: { "X-API-Key": k }, cache: "no-store" });
     if (!res.ok) {
       let detail = res.statusText;
       try {
@@ -50,7 +52,7 @@ export default function DeploymentsPage() {
     setBusy(d.id);
     setNotice(null);
     try {
-      const res = await fetch(`${API_BASE}/deployments/${d.id}/rollback`, {
+      const res = await apiFetch(`${API_BASE}/deployments/${d.id}/rollback`, {
         method: "POST",
         headers: { "X-API-Key": key, "Content-Type": "application/json" },
         body: "{}",

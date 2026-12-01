@@ -1,4 +1,6 @@
 "use client";
+import { useAccessKey } from "../_product/useAccessKey";
+import { apiFetch } from "../_product/client";
 
 import { useState } from "react";
 import { API_BASE } from "../../lib/api";
@@ -6,7 +8,7 @@ import { API_BASE } from "../../lib/api";
 /** Restore needs a manage key and a fresh target directory; the API refuses an
  *  existing target so a restore can never overwrite a live deployment. */
 export default function RestoreForm({ backupId }: { backupId: string }) {
-  const [key, setKey] = useState("");
+  const [key, setKey] = useAccessKey();
   const [target, setTarget] = useState("");
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -16,7 +18,7 @@ export default function RestoreForm({ backupId }: { backupId: string }) {
     setBusy(true);
     setMsg(null);
     try {
-      const res = await fetch(`${API_BASE}/restores`, {
+      const res = await apiFetch(`${API_BASE}/restores`, {
         method: "POST",
         headers: { "X-API-Key": key, "Content-Type": "application/json" },
         body: JSON.stringify({ backup_id: backupId, target_dir: target }),

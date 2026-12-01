@@ -1,0 +1,60 @@
+services:
+  api:
+    build: ./services/api
+    ports: ["127.0.0.1:${API_PORT:-8104}:8090"]
+    environment:
+      ADDR: ":8090"
+      DOCKER_HOST: tcp://sandbox:2375
+      ALLOW_ANON: "false"
+      DATA_DIR: "/data"
+      STATE_PATH: "/data/state.gob"
+      AI_DAILY_REQUEST_LIMIT: "${AI_DAILY_REQUEST_LIMIT:-1000}"
+      AI_MODE: "${AI_MODE:-provider}"
+      AI_BASE_URL: "${AI_BASE_URL:-}"
+      AI_MODEL: "${AI_MODEL:-}"
+      AI_API_KEY: "${AI_API_KEY:-}"
+      VENDOR_API_KEY: "${AI_API_KEY:-}"
+      OLLAMA_URL: "${OLLAMA_URL:-http://host.docker.internal:11434}"
+      DEPLOY_DOCKER_HOST: sandbox
+      TRAEFIK_API_URL: http://proxy:8080
+      WORK_ROOT: "/work"
+      SECRETS_KEY: "${SECRETS_KEY:?Generate SECRETS_KEY before starting Atlas}"
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes: ["product-data:/data", "product-work:/work"]
+    restart: unless-stopped
+    networks: [default, engine]
+    depends_on: [sandbox]
+    stop_grace_period: 30s
+  web:
+    build: ./apps/web
+    ports: ["127.0.0.1:${WEB_PORT:-3004}:3000"]
+    environment:
+      API_INTERNAL_URL: http://api:8090
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+  sandbox:
+    image: docker:29.5.2-dind
+    privileged: true
+    environment:
+      DOCKER_TLS_CERTDIR: ""
+    command: ["dockerd", "--host=tcp://0.0.0.0:2375", "--tls=false"]
+    volumes: ["engine-data:/var/lib/docker", "product-work:/work"]
+    networks: [engine, engine-egress]
+    restart: unless-stopped
+  proxy:
+    image: traefik:v3.6
+    command: ["--providers.file.directory=/work/traefik", "--providers.file.watch=true", "--entrypoints.web.address=:80", "--api.insecure=true"]
+    ports: ["127.0.0.1:${ROUTE_PORT:-8404}:80"]
+    volumes: ["product-work:/work:ro"]
+    networks: [default, engine]
+    restart: unless-stopped
+volumes:
+  product-data: {}
+  product-work: {}
+  engine-data: {}
+networks:
+  engine-egress: {}
+  engine:
+    internal: true

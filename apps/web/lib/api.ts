@@ -1,4 +1,5 @@
-export const API_BASE = process.env.NEXT_PUBLIC_API || process.env.API_BASE || "http://localhost:8090";
+import { apiFetch } from "../app/_product/client";
+export const API_BASE = process.env.NEXT_PUBLIC_API || process.env.API_BASE || "/backend";
 
 export type ApiError = { status: number; detail: string };
 
@@ -29,7 +30,7 @@ export type Backup = { id: string; env_id: string; status?: string; created_at: 
 /** Server-side GET. Returns data or a structured error for the error panel. */
 export async function getJSON<T>(path: string, key?: string): Promise<{ data: T | null; error: ApiError | null }> {
   try {
-    const res = await fetch(`${API_BASE}${path}`, {
+    const res = await apiFetch(`${API_BASE}${path}`, {
       cache: "no-store",
       headers: key ? { "X-API-Key": key } : undefined,
     });

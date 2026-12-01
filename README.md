@@ -1,36 +1,46 @@
-# Atlas — self-hosted deployment and cloud management control plane
+# Atlas — dağıtım kontrol düzlemi
 
-Enroll nodes (one-time token) → claim identity → mTLS heartbeat → projects/envs + secrets (AES-GCM, never logged) → HMAC webhooks → pinned-commit builds (**docker backend yields the real image ID**; deterministic fallback is marked non-runnable and rejected at deploy) → serialized per-env deploys → **blue/green slots with readiness gate** (candidate starts idle, traffic switches only on 2xx, old container stopped after) → rollback → verified domains/routes (route shows live target) → templated services → checksum backups + separate-target verified restore.
+Node kaydı, gerçek image build, readiness kapısı, Traefik route, eski sürümü koruma, rollback ve yedekler.
 
-![Fleet overview](docs/screenshots/a-fleet.png)
-![Deployments](docs/screenshots/a-deployments.png)
+Ürünleştirme uygulanıyor. Derleme, birim testi ve canlı kanıtlar ayrı izlenir; bu sürüm tüm kabul testleri tamamlanmış bir final release olarak etiketlenmedi.
 
-## Quick start (<3 min)
+## Bağımsız kurulum
 
-```bash
-cd services/api
-go build ./... && go test ./...
-DATABASE_URL="postgresql://atlas:atlas_dev_only@127.0.0.1:55443/atlasdb?sslmode=disable" \
-  READY_TIMEOUT_SECS=60 DOCKER_BIN="colima ssh -- docker" TLS_ADDR=":8443" go run .
-# new terminal:
-BASE_URL=http://localhost:8090 TLS_BASE=https://127.0.0.1:8443 bash /Users/ufuksamet/Desktop/CV/04-Atlas/scripts/demo.sh  # DEMO_OK
-# web console:
-cd apps/web && NEXT_PUBLIC_API=http://localhost:8090 npx next start -p 3000
+macOS, Linux veya Windows üzerinde Python 3.12+ ve Linux container çalıştırabilen Docker Desktop/Engine + Compose gerekir. Bu klasör diğer dokuz proje olmadan kullanılabilir.
+
+```sh
+python3 scripts/product.py up --build -d
 ```
 
-Demo: enroll → claim+cert → mTLS heartbeat → project+env → build v1+v2 → deploy v1 → deploy v2 (slot switch) → rollback v1 → bad-image deploy (old kept serving) → backup → verified restore → same-target 422.
+Windows PowerShell'de aynı komutu `python` ile çalıştırın. Arayüz: http://localhost:3004. İlk açılışta **Create owner access**, ardından anahtarı **Copy access key for recovery** ile güvenli biçimde saklayın. Anahtar tarayıcı sekmesi oturumunda tutulur.
 
-Evidence: `docs/evidence/phase6-demo.log`, `docs/evidence/bench-nodes.json`, `docs/evidence/bench-atlas.json`; screenshots `docs/screenshots/a-*.png`; docs `DEMO_SCRIPT.md`, `INTERVIEW.md`, `RELEASE_v0.6.0.md`, `BENCHMARKS.md`, `STATUS.md`.
+Sağlayıcı için `AI_PROVIDER_FILE` ortam değişkenini özel dosyanıza ayarlayın. CV paketi içinde üst klasördeki AIprovider.md otomatik okunur. Dosya biçimi `baseurl=...`, `api=...`, `model id=...`; alternatif olarak AI_BASE_URL, AI_API_KEY, AI_MODEL ortam değişkenlerini kullanın. Kimlik bilgilerini repoya eklemeyin. Web'de sağlayıcı yapılandırması yetkili ve gerekli bağlamın dışarı gönderilmesini belirler. Normal testler sağlayıcıya çağrı yapmaz.
 
-## Roles
+Demo için açıkça `AI_MODE=demo` kullanın. OmniStudio medya demosu ayrıca `MEDIA_BACKEND=demo` ister. Ürün profili model hatasında sentetik başarıya dönmez. `.env.example` port ve yerel model ayarlarını açıklar. Python sağlayıcı istemcilerinde `AI_DAILY_REQUEST_LIMIT` varsayılanı 1000 dış istek/UTC gündür; 0 dış çağrıyı kapatır.
 
-owner/admin: manage; member: deploy; viewer: read-only. First POST /keys bootstraps owner.
+## İşletim ve yedek
 
-## Profiles
+```sh
+python3 scripts/product.py ps
+python3 scripts/product.py logs --tail 100
+python3 scripts/product.py backup ../04-Atlas-backup.tar.gz
+python3 scripts/product.py restore ../04-Atlas-backup.tar.gz --target ../04-Atlas-restored
+python3 scripts/product.py stop
+python3 scripts/product.py start
+```
 
-- Minimal: in-memory store, deterministic digests (non-runnable).
-- Advanced: Postgres (`migrations/001_init.sql`), docker build/run via `DOCKER_BIN`, mTLS agent plane `:8443`, Traefik file-provider export, Prometheus text exposition. NATS/OpenSearch/K3s/WireGuard/S3/OIDC: typed stubs, unverified.
+Yedek komutu tutarlılık için bu ürünün servislerini durdurur, /data ve /work volume içeriğini alır ve önceden çalışan servisleri yeniden başlatır. Model cache'i hariçtir. Kurulum şifreleme/imza anahtarları yedeğe dahildir; arşivi özel saklayın. Restore yalnız boş ayrı dizine çıkarır ve SHA-256 kontrol eder; çalışan volume'u otomatik değiştirmez. `down -v` veriyi siler; rutin durdurmada kullanmayın.
 
-## Honest limits
+## Mimari
 
-Single control-plane process (per-env mutex, no distributed lock); host docker socket broken on this machine → `DOCKER_BIN="colima ssh -- docker"` required; DNS verification needs a real TXT record (else recorded `manual-owner-approval`); routes exported to Traefik file provider but no Traefik instance asserted; bench is single-host (colima), no soak run; no demo video file (script + unattended demo + log instead).
+Go API + Next.js, tek control-plane. Ayrı Docker engine ve Traefik dosya sağlayıcısı; durum ve PKI kalıcı. Her kurulum tek API replika kullanır. Veritabanı, anahtarlar, model ayarları ve volume'lar diğer projelerden bağımsızdır. API ve web host portları varsayılan olarak loopback'e bağlanır.
+
+## Portföy senaryosu
+
+Setup ekranında node/proje/ortam oluşturun; küçük HTTP uygulamasını v1 → v2 → rollback ile sınayın.
+
+## Doğrulama ve açık sınırlar
+
+Yeni bağımsız Docker profilinde proxy üzerinden sürüm geçişi ve kesinti uzlaştırması doğrulaması sürüyor. macOS üzerinde yerel kontroller yürütülüyor. Linux/macOS/Windows için eklenen CI iş akışları henüz uzakta çalıştırılmadı; tüm host platformları doğrulanmış sayılmaz. Güncel kanıtlar `docs/evidence/` altında, açık madde envanteri `docs/PRODUCTIZATION_AUDIT.md` dosyasındadır.
+
+Eski faz belgeleri [LEGACY_README](docs/LEGACY_README.md) altında tarihsel kayıt olarak korunur; eski demo/üçüncü taraf entegrasyon iddiaları yeni profilin kanıtı değildir.

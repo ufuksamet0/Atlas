@@ -38,13 +38,16 @@ func Run(workRoot, projectID, commit, repoDir string) Result {
 		idOut, ierr := dockercli.Args("images", "--no-trunc", "--format", "{{.ID}}", tag).Output()
 		imageID := strings.TrimSpace(string(idOut))
 		if ierr != nil || !strings.HasPrefix(imageID, "sha256:") {
-			logs = append(logs, "image id lookup failed: "+ierr.Error())
+			logs = append(logs, "image id lookup failed")
 			return Result{Digest: "", Backend: "docker", Logs: logs,
 				Provenance: map[string]string{"commit": commit, "builder": "docker", "at": ts, "ok": "false"}}
 		}
 		logs = append(logs, "digest="+imageID)
 		return Result{Digest: imageID, Backend: "docker", Logs: logs,
 			Provenance: map[string]string{"commit": commit, "builder": "docker", "at": ts, "ok": "true", "tag": tag}}
+	}
+	if os.Getenv("AI_MODE") == "provider" {
+		return Result{Backend: "unavailable", Logs: []string{"A real Docker daemon and Dockerfile are required"}}
 	}
 	h := sha256.New()
 	h.Write([]byte(commit + "\x00" + string(dfBytes)))

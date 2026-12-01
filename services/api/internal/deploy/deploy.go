@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -34,7 +35,11 @@ func StartCandidate(name, image, port string) (endpoint, backend string, err err
 	if e != nil {
 		return "", "docker", fmt.Errorf("docker run: %s: %w", strings.TrimSpace(string(out)), e)
 	}
-	return "http://127.0.0.1:" + port, "docker", nil
+	host := os.Getenv("DEPLOY_DOCKER_HOST")
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	return "http://" + host + ":" + port, "docker", nil
 }
 
 func StopCandidate(name string) {
@@ -63,10 +68,10 @@ func Ready(ctx context.Context, endpoint string, timeout time.Duration) bool {
 		default:
 		}
 		req, _ := http.NewRequestWithContext(ctx, "GET", endpoint+"/", nil)
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
 		if err == nil {
 			resp.Body.Close()
-			if resp.StatusCode < 500 {
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 				return true
 			}
 		}

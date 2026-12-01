@@ -22,7 +22,7 @@ func FromEnv() Config {
 	return Config{
 		Addr:        envOr("ADDR", ":8090"),
 		DatabaseURL: os.Getenv("DATABASE_URL"),
-		AllowAnon:   envOr("ALLOW_ANON", "true") == "true",
+		AllowAnon:   envOr("ALLOW_ANON", "false") == "true",
 		AdminToken:  os.Getenv("ADMIN_TOKEN"),
 		WorkRoot:    envOr("WORK_ROOT", "/tmp/atlas-work"),
 		SecretsKey:  envOr("SECRETS_KEY", "atlas-dev-only-change-me-32bytes!!"),
