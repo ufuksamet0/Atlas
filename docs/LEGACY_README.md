@@ -13,7 +13,7 @@ go build ./... && go test ./...
 DATABASE_URL="postgresql://atlas:atlas_dev_only@127.0.0.1:55443/atlasdb?sslmode=disable" \
   READY_TIMEOUT_SECS=60 DOCKER_BIN="colima ssh -- docker" TLS_ADDR=":8443" go run .
 # new terminal:
-BASE_URL=http://localhost:8090 TLS_BASE=https://127.0.0.1:8443 bash /Users/ufuksamet/Desktop/CV/04-Atlas/scripts/demo.sh  # DEMO_OK
+BASE_URL=http://localhost:8090 TLS_BASE=https://127.0.0.1:8443 bash 04-Atlas/scripts/demo.sh  # DEMO_OK
 # web console:
 cd apps/web && NEXT_PUBLIC_API=http://localhost:8090 npx next start -p 3000
 ```
